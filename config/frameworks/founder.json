@@ -70,7 +70,7 @@
         "event": "day.active",
         "distinct_days": 7
       },
-      "say": "Week one: {count} tasks moved off you. Ready for one afternoon offline?",
+      "say": "Week one: {count} tasks moved off you so far. Ready for one afternoon offline?",
       "cta": "I'm in"
     }
   ]

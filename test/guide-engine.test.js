@@ -384,7 +384,7 @@ test('scoreboard offer, score, and a cleared boss with its report', async () => 
   assert.equal(await status(() => m.boss.startBoss({ companyId: c.cid, memberId: c.owner.id })), 409, 'not available yet');
 
   const o = await earnScoreboard(c);
-  assert.equal(o.say, 'Week one: 3 tasks moved off you. Ready for one afternoon offline?');
+  assert.equal(o.say, 'Week one: 3 tasks moved off you so far. Ready for one afternoon offline?');
   let st = await m.state.guideState(c.company, null, {});
   assert.equal(st.modules.scoreboard, 'unlocked');
   assert.equal(st.score.this_week, 3);

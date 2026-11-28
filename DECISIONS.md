@@ -161,3 +161,4 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - The sample feed starts on day 2. Day 1 keeps its six applicants.
 - A demotion posts one line from Chief saying why, and how to earn the rung back.
 - An agent appears on the map once it has produced any result.
+- The Scoreboard offer's number is taken when the offer is made and says "so far", because work keeps finishing while the offer waits.
