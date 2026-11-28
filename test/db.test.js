@@ -65,6 +65,7 @@ test('every table in public has a company_id column', async () => {
     from information_schema.tables t
     where t.table_schema = 'public' and t.table_type = 'BASE TABLE'
       and t.table_name <> 'schema_migrations'  -- migration bookkeeping, not company data
+      and t.table_name <> 'owner_account'      -- the one owner login, above all companies (AGENTS.md)
       and not exists (
         select 1 from information_schema.columns c
         where c.table_schema = 'public' and c.table_name = t.table_name and c.column_name = 'company_id'
