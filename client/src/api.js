@@ -43,7 +43,8 @@ async function request(method, path, body) {
 
 export const api = {
   state: () => request('GET', '/api/state'),
-  setup: (name, password) => request('POST', '/api/setup', { name, password }),
+  // company = { name, description, template, workspace_dir, red_lines?, web_search } (CONTRACTS.md C.1)
+  setup: (name, password, company) => request('POST', '/api/setup', company ? { name, password, company } : { name, password }),
   login: (password) => request('POST', '/api/login', { password }),
   logout: () => request('POST', '/api/logout'),
   thread: () => request('GET', '/api/thread'),
@@ -71,6 +72,9 @@ export const api = {
   agents: () => request('GET', '/api/agents'),
   keyring: () => request('GET', '/api/keyring'),
   revokeGrant: (id) => request('POST', `/api/keyring/${encodeURIComponent(id)}/revoke`),
+
+  // Company setup (CONTRACTS.md C.1): any of { description, red_lines, web_search, workspace_dir }
+  patchCompany: (fields) => request('PATCH', '/api/company', fields),
 };
 
 // Subscribes to /api/stream. Calls onChange(kinds) on every `change` event.

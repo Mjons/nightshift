@@ -5,7 +5,7 @@ import { emergeFrom, flyInto } from '../motion.js';
 
 // What saying yes means, in one plain line. The offer text itself comes from the server.
 const RUNG_MEANS = {
-  copilot: 'At Co-pilot it can ask to act, like marking an applicant reviewed. Every ask waits for you, on the page it came with.',
+  copilot: 'At Co-pilot it can ask to take an action. Every ask waits for you, on the page it came with.',
   solo: 'At Solo its results ship without review. One in five still comes to you as a sample. Actions need a Keyring grant.',
   silent: 'At Silent nothing comes to you for review. Actions still need a Keyring grant.',
 };

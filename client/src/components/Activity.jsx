@@ -60,6 +60,8 @@ export const EVENT_LABEL = {
   'sample.fed': 'New applicants arrived',
   'boss.started': 'Offline afternoon started',
   'boss.ended': 'Offline afternoon ended',
+  'company.set_up': 'Company set up',
+  'company.updated': 'Company settings changed',
 };
 
 const RUNG = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
@@ -74,6 +76,9 @@ function eventText(e) {
   if (e.kind === 'boss.ended' && d.state) return `${base}, ${String(d.state).replace(/_/g, ' ')}`;
   if (e.kind === 'agent.created' && d.name) return `${base}: ${d.name}`;
   if (e.kind === 'agent.renamed' && d.to) return `${base}: ${d.to}`;
+  if (e.kind === 'company.updated' && Array.isArray(d.fields) && d.fields.length) {
+    return `${base}: ${d.fields.map((f) => f.replace(/_/g, ' ').replace('workspace dir', 'folder')).join(', ')}`;
+  }
   return base;
 }
 
