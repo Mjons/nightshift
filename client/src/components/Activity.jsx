@@ -2,6 +2,81 @@ import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { timeLabel } from './Inbox.jsx';
 
+// Short plain phrases for event kinds. Unknown kinds fall back to the raw kind string.
+export const EVENT_LABEL = {
+  'owner.created': 'Owner set up',
+  'session.login': 'Signed in',
+  'session.logout': 'Signed out',
+  'chief.named': 'Chief named',
+  'chief.asked': 'Chief asked',
+  'owner.answered': 'Answered Chief',
+  'message.posted': 'Message',
+  'module.state_changed': 'Module changed',
+  'module.requested': 'Asked for a module',
+  'brief.drafted': 'Brief drafted',
+  'brief.edited': 'Brief edited',
+  'brief.confirmed': 'Brief confirmed',
+  'brief.completed': 'Brief done',
+  'task.created': 'Task created',
+  'task.handed_off': 'Task handed off',
+  'task.started': 'Task started',
+  'task.finished': 'Task finished',
+  'task.failed': 'Task failed',
+  'task.blocked_on_access': 'Blocked on access',
+  'agent.run.started': 'Run started',
+  'agent.run.finished': 'Run finished',
+  'agent.run.failed': 'Run failed',
+  'agent.created': 'Specialist created',
+  'agent.renamed': 'Agent renamed',
+  'tool.called': 'Tool used',
+  'tool.denied': 'Tool refused',
+  'draft.delivered': 'Draft delivered',
+  'result.approved_untouched': 'Approved as is',
+  'result.approved_edited': 'Approved with edits',
+  'result.sent_back': 'Sent back',
+  'result.shipped': 'Shipped without review',
+  'result.sampled': 'Sampled for a check',
+  'needs_you.opened': 'Needs You item',
+  'needs_you.resolved': 'Needs You resolved',
+  'spend.cap_hit': 'Spend cap reached',
+  'spend.cap_raised': 'Spend cap raised',
+  'day.started': 'New day',
+  'offer.made': 'Chief made an offer',
+  'offer.answered': 'Offer answered',
+  'loadmap.item_added': 'Load Map item added',
+  'loadmap.item_moved': 'Load Map item moved',
+  'loadmap.item_dropped': 'Load Map item dropped',
+  'loadmap.item_handed_off': 'Load Map item handed off',
+  'trust.promoted': 'Promoted',
+  'trust.demoted': 'Moved down a rung',
+  'action.requested': 'Action requested',
+  'action.approved': 'Action approved',
+  'action.declined': 'Action declined',
+  'action.executed': 'Action done',
+  'action.failed': 'Action failed',
+  'grant.created': 'Access granted',
+  'grant.expired': 'Access expired',
+  'grant.revoked': 'Access revoked',
+  'sample.fed': 'New applicants arrived',
+  'boss.started': 'Offline afternoon started',
+  'boss.ended': 'Offline afternoon ended',
+};
+
+const RUNG = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
+
+// A few kinds read better with one detail added.
+function eventText(e) {
+  const base = EVENT_LABEL[e.kind] || e.kind;
+  const d = e.details || {};
+  if ((e.kind === 'trust.promoted' || e.kind === 'trust.demoted') && d.to) return `${base} to ${RUNG[d.to] || d.to}`;
+  if (e.kind === 'offer.answered' && d.answer) return `Offer ${d.answer}`;
+  if (e.kind === 'module.state_changed' && d.module && d.to) return `${d.module.replace(/_/g, ' ')} ${d.to}`;
+  if (e.kind === 'boss.ended' && d.state) return `${base}, ${String(d.state).replace(/_/g, ' ')}`;
+  if (e.kind === 'agent.created' && d.name) return `${base}: ${d.name}`;
+  if (e.kind === 'agent.renamed' && d.to) return `${base}: ${d.to}`;
+  return base;
+}
+
 // A plain log of what happened. Refetches whenever `version` changes (driven by the live stream).
 export default function Activity({ version, onClose }) {
   const [events, setEvents] = useState(null);
@@ -30,7 +105,7 @@ export default function Activity({ version, onClose }) {
         <ol className="event-list">
           {events.map((e) => (
             <li key={e.id} className={`event actor-${e.actor_type}`}>
-              <span className="event-kind mono">{e.kind}</span>
+              <span className="event-kind" title={e.kind}>{eventText(e)}</span>
               <span className="event-actor">{e.actor_name || e.actor_type}</span>
               <span className="event-time mono">{timeLabel(e.ts)}</span>
               <span className="event-cost mono">{e.cost_usd != null && Number(e.cost_usd) > 0 ? `$${Number(e.cost_usd).toFixed(3)}` : ''}</span>

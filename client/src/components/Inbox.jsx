@@ -1,10 +1,22 @@
+import { useState } from 'react';
 import { AgentSquare } from './Node.jsx';
 
 export const KIND_LABEL = {
   draft_review: 'Draft page',
   spend_cap: 'Spend cap',
   agent_error: 'Problem',
+  approval: 'Approval',
+  action_approval: 'Approval',
 };
+
+// Applicant pages say "Draft page"; general drafts just "Draft".
+export function kindLabel(item) {
+  if (item.kind === 'draft_review') {
+    const t = item.title || '';
+    return /^Draft page/i.test(t) || !/^Draft/i.test(t) ? 'Draft page' : 'Draft';
+  }
+  return KIND_LABEL[item.kind] || item.kind;
+}
 
 export const RESOLUTION_LABEL = {
   approve: 'Approved',
@@ -27,9 +39,12 @@ export function timeLabel(ts) {
   return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-export default function Inbox({ items, stage, tasks, onOpen, onShowBrief }) {
+export default function Inbox({ items, stage, tasks, onOpen, onShowBrief, actionsBlocked = 0 }) {
   const open = items.filter((i) => i.state === 'open');
-  const resolved = items.filter((i) => i.state !== 'open');
+  const allResolved = items.filter((i) => i.state !== 'open');
+  const [showAll, setShowAll] = useState(false);
+  const DONE_SHOWN = 3;
+  const resolved = showAll ? allResolved : allResolved.slice(0, DONE_SHOWN);
 
   return (
     <section className="card inbox" aria-labelledby="inbox-title">
@@ -51,23 +66,39 @@ export default function Inbox({ items, stage, tasks, onOpen, onShowBrief }) {
         </p>
       )}
 
+      {actionsBlocked > 0 && (
+        <p className="inbox-blocked">
+          {actionsBlocked === 1 ? '1 approved action is' : `${actionsBlocked} approved actions are`} waiting for access.
+        </p>
+      )}
+
       {open.length > 0 && (
         <ul className="inbox-list">
-          {open.map((item) => (
-            <li key={item.id}>
-              <button type="button" className={`inbox-item kind-${item.kind}`} onClick={() => onOpen(item.id)}>
-                <span className="inbox-kind mono">
-                  {item.kind === 'draft_review' && <AgentSquare size={9} />}
-                  {KIND_LABEL[item.kind] || item.kind}
-                </span>
-                <span className="inbox-name">{item.subject_label || item.title}</span>
-                {item.subject_label && item.title && item.title !== item.subject_label && (
-                  <span className="inbox-title">{item.title}</span>
-                )}
-                <span className="inbox-time mono">{timeLabel(item.created_at)}</span>
-              </button>
-            </li>
-          ))}
+          {open.map((item) => {
+            const nActions = Array.isArray(item.body?.actions) ? item.body.actions.length : 0;
+            return (
+              <li key={item.id}>
+                <button type="button" className={`inbox-item kind-${item.kind}`} onClick={() => onOpen(item.id)}>
+                  <span className="inbox-kind mono">
+                    {item.kind === 'draft_review' && <AgentSquare size={9} />}
+                    {kindLabel(item)}
+                    {item.body?.agent_name ? <span className="inbox-agent">{item.body.agent_name}</span> : null}
+                  </span>
+                  <span className="inbox-name">
+                    {item.subject_label || item.title}
+                    {item.body?.sampled ? <span className="sampled-tag mono">Sampled</span> : null}
+                  </span>
+                  {item.subject_label && item.title && !item.title.includes(item.subject_label) && !/^Draft( page)?( ready)?$/i.test(item.title) && (
+                    <span className="inbox-title">{item.title}</span>
+                  )}
+                  {nActions > 0 && (
+                    <span className="inbox-title inbox-asks">Asks to act: {nActions === 1 ? '1 action' : `${nActions} actions`} waiting on you</span>
+                  )}
+                  <span className="inbox-time mono">{timeLabel(item.created_at)}</span>
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -78,7 +109,7 @@ export default function Inbox({ items, stage, tasks, onOpen, onShowBrief }) {
             {resolved.map((item) => (
               <li key={item.id}>
                 <button type="button" className={`inbox-item kind-${item.kind} is-resolved res-${item.resolution}`} onClick={() => onOpen(item.id)}>
-                  <span className="inbox-kind mono">{KIND_LABEL[item.kind] || item.kind}</span>
+                  <span className="inbox-kind mono">{kindLabel(item)}</span>
                   <span className="inbox-name">{item.subject_label || item.title}</span>
                   <span className={`inbox-res mono res-${item.resolution}`}>
                     {RESOLUTION_LABEL[item.resolution] || item.resolution || 'Resolved'}
@@ -87,6 +118,11 @@ export default function Inbox({ items, stage, tasks, onOpen, onShowBrief }) {
               </li>
             ))}
           </ul>
+          {allResolved.length > DONE_SHOWN && (
+            <button type="button" className="btn-link mono inbox-more" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+              {showAll ? 'Show fewer' : `Show all ${allResolved.length}`}
+            </button>
+          )}
         </>
       )}
     </section>

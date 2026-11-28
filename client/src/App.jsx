@@ -9,7 +9,55 @@ import ItemDetail from './components/DraftPage.jsx';
 import Thread from './components/Thread.jsx';
 import Activity from './components/Activity.jsx';
 import SpendCounter from './components/SpendCounter.jsx';
+import LoadMap from './components/LoadMap.jsx';
+import Scoreboard from './components/Scoreboard.jsx';
+import Keyring from './components/Keyring.jsx';
+import LockedCard from './components/LockedCard.jsx';
+import DevClock from './components/DevClock.jsx';
 import { Moon, PersonDot } from './components/Node.jsx';
+import { setServerNow } from './time.js';
+import { reducedMotion } from './motion.js';
+
+const DAY_QUESTION = "What did you do yesterday that you shouldn't have?";
+const WIDE_QUERY = '(min-width: 1200px)';
+
+function useMedia(query) {
+  const get = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(query).matches);
+  const [match, setMatch] = useState(get);
+  useEffect(() => {
+    const mq = window.matchMedia?.(query);
+    if (!mq) return undefined;
+    const on = () => setMatch(mq.matches);
+    on();
+    mq.addEventListener('change', on);
+    return () => mq.removeEventListener('change', on);
+  }, [query]);
+  return match;
+}
+
+// Agents earn their place on the map by doing work. State has no per-agent task count, so this
+// reads the signs it does carry: a specialist, a run in progress, a rung or streak, a draft in
+// Needs You, a score, or (for the Drafter) a handed-off Load Map item no specialist covers.
+function visibleAgents(state, items) {
+  const agents = Array.isArray(state.agents) ? state.agents : [];
+  if (!agents.length) return [];
+  const inboxNames = new Set(items.map((i) => i.body?.agent_name).filter(Boolean));
+  const scored = new Set((state.score?.by_agent || []).filter((a) => a.n > 0).map((a) => a.agent_id));
+  const specialistTypes = new Set(agents.filter((a) => a.specialist && a.type?.key).map((a) => a.type.key));
+  const drafterWork = (state.load_map?.items || []).some(
+    (i) => (i.state === 'handed_off' || i.state === 'done') && i.type_key && i.type_key !== 'applicant_review' && !specialistTypes.has(i.type_key),
+  );
+  return agents.filter(
+    (a) =>
+      a.specialist ||
+      a.status === 'running' ||
+      (a.rungs || []).some((r) => r.streak > 0 || (r.rung && r.rung !== 'shadow')) ||
+      inboxNames.has(a.name) ||
+      scored.has(a.id) ||
+      (state.worker?.id === a.id && (state.tasks?.total || 0) > 0) ||
+      (!a.specialist && !a.type && drafterWork),
+  );
+}
 
 const GATE_STAGES = new Set(['setup', 'login']);
 const LIVE_STAGES = new Set(['drafting', 'working']);
@@ -27,6 +75,7 @@ export default function App() {
   const [holdBrief, setHoldBrief] = useState(null);
   const [version, setVersion] = useState(0);
   const [landKey, setLandKey] = useState(0);
+  const wide = useMedia(WIDE_QUERY);
 
   const chiefRef = useRef(null);
   const youRef = useRef(null);
@@ -47,6 +96,7 @@ export default function App() {
         again.current = false;
         try {
           const s = await api.state();
+          setServerNow(s.now);
           setOffline('');
           if (GATE_STAGES.has(s.stage)) {
             setState(s);
@@ -103,18 +153,52 @@ export default function App() {
     return () => clearInterval(t);
   }, [live, offline, refresh]);
 
+  // A module the owner just unlocked scrolls into view with a short glow, wherever its column put it.
+  const prevModules = useRef(null);
+  useEffect(() => {
+    const mods = state?.modules;
+    if (!mods) return;
+    const prev = prevModules.current;
+    prevModules.current = mods;
+    if (!prev) return;
+    const panels = { scoreboard: '.scoreboard', keyring: '.keyring', load_map: '.loadmap' };
+    const fresh = Object.keys(panels).find((m) => mods[m] === 'unlocked' && prev[m] !== 'unlocked');
+    if (!fresh) return;
+    requestAnimationFrame(() => {
+      const el = document.querySelector(panels[fresh]);
+      if (!el) return;
+      el.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      el.classList.add('is-new');
+      setTimeout(() => el.classList.remove('is-new'), 1800);
+    });
+  }, [state?.modules]);
+
   // Leaving the review stage resets the "peek at inbox" toggle.
   useEffect(() => {
     if (stage !== 'brief_review') setInboxDuringReview(false);
   }, [stage]);
 
+  const offer = state?.offer || null;
+  const dayQuestionOpen = Boolean(state?.day_question_open);
   const chiefLine = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].author_type !== 'member' && messages[i].body) return messages[i].body;
+    // While the daily question is open, Chief's bubble holds the question.
+    if (dayQuestionOpen) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.author_type !== 'member' && m.body && !m.meta?.offer_id && /\?\s*$/.test(m.body)) return m.body;
+      }
+      return DAY_QUESTION;
     }
-    if (stage === 'ask') return "What did you do yesterday that you shouldn't have?";
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.author_type === 'member' || !m.body) continue;
+      // The open offer has its own card; do not say it twice.
+      if (offer && m.meta?.offer_id && m.meta.offer_id === offer.id) return null;
+      return m.body;
+    }
+    if (stage === 'ask') return DAY_QUESTION;
     return null;
-  }, [messages, stage]);
+  }, [messages, stage, offer, dayQuestionOpen]);
 
   const ownerLine = useMemo(() => {
     const last = messages[messages.length - 1];
@@ -214,6 +298,7 @@ export default function App() {
   const inboxVisible = inboxUnlocked && (items.length > 0 || stage === 'working' || stage === 'results');
   const inboxOpenCount = items.filter((i) => i.state === 'open').length;
   const chiefName = state.chief?.name || 'Chief';
+  const phase1 = 'next_locked' in state;
 
   let panel = null;
   const reviewBrief = holdBrief || (stage === 'brief_review' && !inboxDuringReview ? brief : null);
@@ -261,16 +346,56 @@ export default function App() {
         onClose={() => setViewBrief(null)}
       />
     );
-  } else if (inboxVisible || (stage === 'brief_review' && inboxDuringReview)) {
-    panel = (
+  }
+
+  // Right zone in list mode: Needs You, Keyring, the next locked module.
+  const rightList = [];
+  if (inboxVisible || (stage === 'brief_review' && inboxDuringReview)) {
+    rightList.push(
       <Inbox
+        key="inbox"
         items={items}
         stage={stage}
         tasks={state.tasks}
         onOpen={openItemById}
         onShowBrief={stage === 'brief_review' ? () => setInboxDuringReview(false) : null}
-      />
+        actionsBlocked={state.keyring ? 0 : state.actions_blocked || 0}
+      />,
     );
+  }
+  if (state.keyring) {
+    rightList.push(<Keyring key="keyring" keyring={state.keyring} actionsBlocked={state.actions_blocked || 0} onChanged={refresh} />);
+  }
+  // The next locked module shows once the owner has seen real work come back (Phase 0's gate).
+  if (phase1 && state.next_locked && state.show_load_map_card) {
+    rightList.push(
+      <LockedCard key="locked" title={state.next_locked.title} hint={state.next_locked.hint} open />,
+    );
+  }
+
+  // Left zone: Load Map and Scoreboard, each only once unlocked.
+  // The Scoreboard is short and holds the offline afternoon, so it sits above the longer Load Map.
+  const leftList = [];
+  if (state.score) {
+    leftList.push(
+      <Scoreboard key="score" score={state.score} boss={state.boss} bossAvailable={Boolean(state.boss_available)} onChanged={refresh} />,
+    );
+  }
+  if (state.load_map) {
+    leftList.push(<LoadMap key="loadmap" loadMap={state.load_map} onChanged={refresh} onOpenBrief={openBrief} />);
+  }
+
+  // Wide: three zones. Narrower: the map plus one side column (focus panel, or right then left).
+  let leftZone = null;
+  let rightZone = null;
+  if (wide) {
+    leftZone = leftList.length ? leftList : null;
+    rightZone = panel ? [panel] : rightList.length ? rightList : null;
+  } else {
+    // While the offline afternoon runs, its countdown comes first.
+    const bossFirst = state.boss?.state === 'running';
+    const side = panel ? [panel] : bossFirst ? [...leftList, ...rightList] : [...rightList, ...leftList];
+    rightZone = side.length ? side : null;
   }
 
   const briefChip =
@@ -287,11 +412,13 @@ export default function App() {
 
   // Activity is worth a look only once the owner has answered and things started happening.
   const showActivity = state.modules?.briefs === 'unlocked';
+  const agentsShown = visibleAgents(state, items);
 
   return (
     <Shell
       state={state}
       offline={offline}
+      onClockMoved={refresh}
       tools={
         <>
           {showActivity && (
@@ -308,7 +435,12 @@ export default function App() {
         </>
       }
     >
-      <main className={`work ${panel ? 'has-panel' : ''}`}>
+      <main className={`work ${leftZone ? 'has-left' : ''} ${rightZone ? 'has-right' : ''}`}>
+        {leftZone && (
+          <div className="zone zone-left" aria-label="Your load and score">
+            {leftZone}
+          </div>
+        )}
         <MapView
           state={state}
           chiefLine={chiefLine}
@@ -322,14 +454,18 @@ export default function App() {
           historyOpen={drawer === 'thread'}
           onToggleHistory={() => setDrawer(drawer === 'thread' ? null : 'thread')}
           drawer={drawerNode}
+          offer={offer}
+          agents={agentsShown}
+          phase0Locked={!phase1}
+          onOfferDone={refresh}
         />
-        {panel && <div className="panel">{panel}</div>}
+        {rightZone && <div className="panel zone zone-right">{rightZone}</div>}
       </main>
     </Shell>
   );
 }
 
-function Shell({ state, offline, tools, children }) {
+function Shell({ state, offline, tools, children, onClockMoved }) {
   return (
     <div className="app">
       <header className="topbar">
@@ -348,6 +484,8 @@ function Shell({ state, offline, tools, children }) {
               Simulated
             </span>
           )}
+          {state.dev_clock && <DevClock onMoved={onClockMoved} />}
+          {state.day != null && <span className="day-count mono">Day {state.day}</span>}
           {state.spend && <SpendCounter spend={state.spend} />}
           {tools}
         </div>

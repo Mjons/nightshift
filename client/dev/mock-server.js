@@ -1,28 +1,68 @@
-// Dev-only mock of the Nightshift HTTP API (CONTRACTS.md section 7), so the client can be
-// built and looked at before the real server exists. In-memory, resets on restart.
+// Dev-only mock of the Nightshift HTTP API (CONTRACTS.md section 7 and Phase 1 P1.8), so the
+// client can be built and looked at before the real server exists. In-memory, resets on restart.
 //
 //   node client/dev/mock-server.js
 //
 // Env:
 //   PORT=4747               port (127.0.0.1 only)
 //   MOCK_DELAY_MS=1500      time per simulated agent run
-//   MOCK_START=setup        jump straight to a stage: setup | login | name_chief | ask | drafting |
-//                           brief_review | working | results  (owner password is "nightshift")
+//   MOCK_START=setup        jump straight to a stage or a Phase 1 scenario (owner password is "nightshift"):
+//                           Phase 0: setup | login | name_chief | ask | drafting | brief_review | working | results
+//                           Phase 1: p1-day2        Load Map offer, daily question open
+//                                    p1-day3        Load Map open with items, a Drafter draft in Needs You
+//                                    p1-day4        Roster offer (name required)
+//                                    p1-day5        Trust promotion offer, agents with pips
+//                                    p1-copilot     Co-pilot drafts with an attached action
+//                                    p1-keyring     Keyring offer after an action was blocked on access
+//                                    p1-keyring-on  Keyring panel with grants, a sampled Solo result
+//                                    p1-day8        Scoreboard offer
+//                                    p1-boss        Offline afternoon running
+//                                    p1-report      Offline afternoon over, cleared
+//                                    p1-report-interrupted   same, interrupted
 //   MOCK_AGENT_ERROR=1      the third applicant run fails and opens an agent_error item
 //   MOCK_SPEND_CAP=1        the cap is hit after four runs and opens a spend_cap item
 //   MOCK_SIMULATE=0         hide the SIMULATED banner
 //   MOCK_AUTH_WARNING=1     show the API key warning
+//   MOCK_PHASE0=1           serve Phase 0 State only (no Phase 1 keys), to check the fallbacks
+//   MOCK_DEV_CLOCK=0        hide the dev clock (State dev_clock false, /api/dev/clock 404)
 //
 // The same switches work at runtime without a restart:
-//   POST /__mock/reset?start=results&error=1&cap=1&warning=1
+//   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0
+// A scenario seeds the session too: GET /__mock/go?start=p1-day3 sets the cookie and redirects to /.
 // Requests are logged to stdout so the client's calls can be checked against the contract.
 
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 
 const PORT = Number(process.env.PORT || 4747);
 const DELAY = Number(process.env.MOCK_DELAY_MS || 1500);
 const QUIET = process.env.MOCK_QUIET === '1';
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// The founder framework: titles, hints and Chief's offer lines. Read only.
+let FRAMEWORK;
+try {
+  FRAMEWORK = JSON.parse(fs.readFileSync(path.join(HERE, '..', '..', 'config', 'frameworks', 'founder.json'), 'utf8'));
+} catch {
+  FRAMEWORK = { limits: { offers_per_day: 1, snooze_days: 3 }, unlocks: [] };
+}
+const UNLOCK = Object.fromEntries((FRAMEWORK.unlocks || []).map((u) => [u.module, u]));
+const MODULE_ORDER = (FRAMEWORK.unlocks || []).map((u) => u.module);
+// Same shapes as server/guide/effects.js.
+const TWEAK = {
+  load_map: { fields: [] },
+  roster: { requires: true, fields: [{ key: 'name', label: 'Name your specialist', type: 'text', required: true, max: 24 }] },
+  trust_ladder: { fields: [] },
+  keyring: { fields: [{ key: 'days', label: 'Days', type: 'int', min: 1, max: 30 }] },
+  scoreboard: { fields: [] },
+};
+const RUNGS = ['shadow', 'copilot', 'solo', 'silent'];
+const RUNG_NAME = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
+const DAY_Q = "What did you do yesterday that you shouldn't have?";
+const DAY_MS = 24 * 3600 * 1000;
 
 const APPLICANTS = [
   {
@@ -117,13 +157,61 @@ const APPLICANTS = [
   },
 ];
 
+// The sample feed: two new applicants a day once the standing brief exists.
+const POOL = [
+  ['app-1007', 'Priya Natarajan', 'Founder of Tidewater Labs, a water testing lab at $2.4M a year.', ['shown', 'not_shown', 'unclear']],
+  ['app-1008', 'Owen Mbeki', 'VP Sales at Corvid Logistics, about $30M a year.', ['not_shown', 'shown', 'not_shown']],
+  ['app-1009', 'Sofia Laurent', 'Runs a two-person design studio. Revenue not given.', ['unclear', 'not_shown', 'not_shown']],
+  ['app-1010', 'Kenji Watanabe', 'Sold his first company, Fieldnote, for an undisclosed sum.', ['not_shown', 'not_shown', 'unclear']],
+  ['app-1011', 'Hannah Kowalski', 'Owner of Kowalski Bakeries, four shops, $5.1M a year.', ['shown', 'not_shown', 'shown']],
+  ['app-1012', 'Diego Ramos', 'Head of Product at Lumen Pay, a $60M fintech.', ['not_shown', 'unclear', 'not_shown']],
+  ['app-1013', 'Amara Osei', 'Founder of Osei Freight Brokers, $1.8M last year.', ['shown', 'not_shown', 'not_shown']],
+  ['app-1014', 'Lukas Brandt', 'COO at Feldhaus Robotics, about $22M a year.', ['not_shown', 'shown', 'unclear']],
+  ['app-1015', 'Mei Chen', 'Two-time founder. Current company pre-revenue.', ['not_shown', 'not_shown', 'shown']],
+  ['app-1016', 'Grace Adeyemi', 'Owner of a dental group with three clinics.', ['unclear', 'not_shown', 'not_shown']],
+  ['app-1017', 'Ruth Abernathy', 'Founder of Abernathy Tile, $3.9M a year.', ['shown', 'not_shown', 'not_shown']],
+  ['app-1018', 'Tariq Haddad', 'VP Engineering at Spindle Health, about $45M a year.', ['not_shown', 'shown', 'not_shown']],
+  ['app-1019', 'Elena Petrova', 'Built and sold a $9M agency. Now starting again.', ['not_shown', 'not_shown', 'shown']],
+  ['app-1020', 'Sam Okonkwo', 'Owner of three gyms. Revenue not stated.', ['unclear', 'not_shown', 'not_shown']],
+  ['app-1021', 'Ines Duarte', 'Head of Finance at a $15M retailer.', ['not_shown', 'unclear', 'not_shown']],
+  ['app-1022', 'Felix Wagner', 'Founder of Wagner Audio, $1.2M a year.', ['shown', 'not_shown', 'not_shown']],
+].map(([id, name, headline, st]) => ({
+  id,
+  name,
+  page: {
+    headline,
+    summary: `${name.split(' ')[0]} applied this week. ${headline} The application gives a short history and one reference.`,
+    rule_checks: ['revenue', 'role', 'track_record'].map((rule, i) => ({
+      rule,
+      status: st[i],
+      evidence: st[i] === 'shown' ? 'Stated plainly in the application.' : st[i] === 'unclear' ? 'Mentioned without numbers.' : '',
+      note: '',
+    })),
+    unverified: ['Revenue and headcount figures'],
+    questions: ['Can they share a source for the figures?'],
+    web_checks: [],
+  },
+}));
+const ALL_APPLICANTS = [...APPLICANTS, ...POOL];
+
 const RED_LINES = ['No agent accepts an applicant.', 'No agent rejects an applicant.', 'No agent contacts an applicant.'];
 const PASSWORD = 'nightshift';
-const now = () => new Date().toISOString();
 
 let db;
 let flags;
 let timers = [];
+
+// The mock's clock. The dev clock moves `offsetMs`; everything stamped uses it.
+const nowMs = () => Date.now() + (db?.p1?.offsetMs || 0);
+const now = () => new Date(nowMs()).toISOString();
+
+function localKey(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function dayKeyOf(day) {
+  return localKey(db.p1.baseMs + (day - 1) * DAY_MS);
+}
 
 function reset(opts = {}) {
   timers.forEach(clearTimeout);
@@ -133,14 +221,20 @@ function reset(opts = {}) {
     cap: opts.cap ?? process.env.MOCK_SPEND_CAP === '1',
     simulate: opts.simulate ?? process.env.MOCK_SIMULATE !== '0',
     warning: opts.warning ?? process.env.MOCK_AUTH_WARNING === '1',
+    phase0: opts.phase0 ?? process.env.MOCK_PHASE0 === '1',
+    devClock: opts.devClock ?? process.env.MOCK_DEV_CLOCK !== '0',
   };
+  const worker = { id: 'agent-worker', name: 'Applicant Reader', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
+  const drafter = { id: 'agent-drafter', name: 'Drafter', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
   db = {
     owner: null,
     sessions: new Set(),
     chief: { id: 'agent-chief', name: null, status: 'idle', model: 'claude-opus-5-5' },
-    worker: { id: 'agent-worker', name: 'Applicant Reader', status: 'idle', model: 'claude-sonnet-5-5' },
-    modules: { briefs: 'locked', needs_you: 'locked', load_map: 'locked' },
+    worker,
+    agents: [worker, drafter],
+    modules: { briefs: 'locked', needs_you: 'locked' },
     brief: null,
+    briefs: [],
     tasks: [],
     messages: [],
     inbox: [],
@@ -149,6 +243,36 @@ function reset(opts = {}) {
     capRaised: 0,
     chatPending: false,
     firstDraftDelivered: false,
+    sync: false,
+    p1: {
+      offsetMs: 0,
+      baseMs: Date.now(),
+      day: 1,
+      hour: 10,
+      modules: { load_map: 'locked', roster: 'locked', trust_ladder: 'locked', keyring: 'locked', scoreboard: 'locked' },
+      offer: null,
+      offersToday: 0,
+      accepted: new Set(),
+      snoozed: {},
+      types: {
+        applicant_review: { key: 'applicant_review', label: 'Applicant review', specialist: null },
+        general: { key: 'general', label: 'General drafting', specialist: null },
+      },
+      trust: {
+        'agent-worker': { applicant_review: { rung: 'shadow', streak: 0, since_sample: 0 } },
+        'agent-drafter': { general: { rung: 'shadow', streak: 0, since_sample: 0 } },
+      },
+      loadItems: [],
+      grants: [],
+      actions: [],
+      dayQuestionOpen: false,
+      finishedByDay: {},
+      finishedByAgent: {},
+      boss: null,
+      bossCleared: false,
+      bossMemberActs: 0,
+      poolIndex: 0,
+    },
   };
   const start = opts.start || process.env.MOCK_START || 'setup';
   seed(start);
@@ -161,6 +285,9 @@ function log(kind, actor_type, actor_name, extra = {}) {
     model: extra.model || null, tokens_in: extra.tokens_in ?? null, tokens_out: extra.tokens_out ?? null,
     cost_usd: extra.cost_usd ?? null,
   });
+  if (actor_type === 'member' && db.p1.boss?.state === 'running' && !['session.login', 'session.logout', 'boss.started'].includes(kind)) {
+    db.p1.bossMemberActs += 1;
+  }
   emit(kind);
 }
 
@@ -180,6 +307,7 @@ function ownerSays(body) {
 function capUsd() { return 10 + db.capRaised; }
 
 function later(ms, fn) {
+  if (db.sync) return fn();
   const t = setTimeout(() => {
     timers = timers.filter((x) => x !== t);
     fn();
@@ -187,12 +315,30 @@ function later(ms, fn) {
   timers.push(t);
 }
 
-// ---------- flow ----------
+const agentById = (id) => db.agents.find((a) => a.id === id);
+const typeLabel = (key) => db.p1.types[key]?.label || key;
+function trustOf(agentId, typeKey) {
+  const t = (db.p1.trust[agentId] ||= {});
+  return (t[typeKey] ||= { rung: 'shadow', streak: 0, since_sample: 0 });
+}
+
+// ---------- Phase 0 flow ----------
 function nameChief(name) {
   db.chief.name = name;
   log('chief.named', 'member', db.owner.name, { details: { name } });
   say(`${name}. Good. What did you do yesterday that you shouldn't have?`);
   log('chief.asked', 'agent', name);
+}
+
+function newBrief(fields) {
+  const b = {
+    id: randomUUID(), state: 'drafting', goal: '', done_looks_like: '', limits: '', check_in: '', access_needed: '',
+    chief_note: null, source_answer: '', created_at: now(), confirmed_at: null, completed_at: null,
+    type_key: 'applicant_review', load_item_id: null, standing: false, ...fields,
+  };
+  db.briefs.push(b);
+  db.brief = b;
+  return b;
 }
 
 function answer(text) {
@@ -204,10 +350,7 @@ function answer(text) {
     log('module.state_changed', 'system', null, { details: { module: 'needs_you', from: 'locked', to: 'unlocked' } });
   }
   say("Let's hand that off. I'll draft the brief.");
-  db.brief = {
-    id: randomUUID(), state: 'drafting', goal: '', done_looks_like: '', limits: '', check_in: '', access_needed: '',
-    chief_note: null, source_answer: text, created_at: now(), confirmed_at: null, completed_at: null,
-  };
+  newBrief({ source_answer: text });
   db.chief.status = 'running';
   log('agent.run.started', 'agent', db.chief.name);
   later(DELAY, () => finishBriefDraft(text));
@@ -238,17 +381,58 @@ function spend(usd, actor) {
   log('agent.run.finished', 'agent', actor, { model: 'claude-sonnet-5-5', tokens_in: 4200, tokens_out: 900, cost_usd: usd });
 }
 
-function confirmBrief() {
-  db.brief.state = 'confirmed';
-  db.brief.confirmed_at = now();
+function newTask(brief, fields) {
+  const t = {
+    id: randomUUID(), brief_id: brief.id, state: 'queued', result: null, result_state: null, review_note: null, error: null,
+    simulated: flags.simulate, created_at: now(), finished_at: null, reviewed_at: null, sampled: null, rung: null,
+    kind: 'applicant', type_key: 'applicant_review', agent_id: db.worker.id, ...fields,
+  };
+  db.tasks.push(t);
+  log('task.handed_off', fields.standing ? 'system' : 'member', fields.standing ? null : db.owner.name, {
+    details: { type: t.type_key, agent_id: t.agent_id, ...(fields.standing ? { standing: true } : {}) },
+  });
+  return t;
+}
+
+function confirmBrief(brief = db.brief) {
+  brief.state = 'confirmed';
+  brief.confirmed_at = now();
   log('brief.confirmed', 'member', db.owner.name);
-  db.tasks = APPLICANTS.map((a) => ({
-    id: randomUUID(), state: 'queued', subject_ref: a.id, subject_label: a.name, result: null, result_state: null,
-    review_note: null, error: null, simulated: flags.simulate, created_at: now(), finished_at: null, reviewed_at: null,
-  }));
-  say(`On it. ${db.tasks.length} applicants. Drafts land in Needs You as they finish.`);
+  if (brief.type_key === 'applicant_review') {
+    brief.standing = true;
+    const list = APPLICANTS;
+    for (const a of list) newTask(brief, { subject_ref: a.id, subject_label: a.name, agent_id: applicantAgent().id });
+    const n = list.length;
+    say(`On it. ${n} applicants. Drafts land in Needs You as they finish.`);
+    later(400, runNext);
+    return n;
+  }
+  // A general brief from a Load Map item: one task for that item.
+  const item = db.p1.loadItems.find((i) => i.id === brief.load_item_id);
+  const agentId = db.p1.types[brief.type_key]?.specialist || 'agent-drafter';
+  newTask(brief, {
+    subject_ref: item?.id || null, subject_label: item?.title || brief.goal, kind: 'general', type_key: brief.type_key, agent_id: agentId,
+  });
+  say(`On it. ${agentById(agentId).name} has it. The draft lands in Needs You.`);
   later(400, runNext);
-  return db.tasks.length;
+  return 1;
+}
+
+function applicantAgent() {
+  const id = db.p1.types.applicant_review.specialist || db.worker.id;
+  return agentById(id);
+}
+
+function generalDraft(task) {
+  const t = task.subject_label || 'the task';
+  return {
+    title: `Draft: ${t}`,
+    summary: `A first pass at "${t}", written from what you told ${db.chief.name}. Read it, change what is off, then use it yourself.`,
+    draft: `${flags.simulate ? '[SIMULATED]\n\n' : ''}Hi {first name},\n\nGreat to see you at Thursday's intro session. A quick follow-up so the thread does not go cold:\n\n1. You mentioned hiring your first ops lead. Two members have done this in the last year and offered to share notes.\n2. The next small-group session is on the 12th. Reply here if you want a seat.\n\nNo need to reply if neither fits right now.\n\nMichael`,
+    assumptions: ['Follow-ups go out from your own email, not from Nightshift.', 'Each member attended the most recent intro session.'],
+    questions: ['Should the second point name the two members, or keep it general?'],
+    sources: ['Your answer to the daily question', 'Load Map item'],
+  };
 }
 
 let runs = 0;
@@ -256,11 +440,12 @@ function runNext() {
   if (db.tasks.some((t) => t.state === 'running')) return;
   const task = db.tasks.find((t) => t.state === 'queued');
   if (!task) return maybeComplete();
+  const agent = agentById(task.agent_id) || db.worker;
   if (flags.cap && db.spend >= capUsd() - 0.0001) {
     db.tasks.filter((t) => t.state === 'queued').forEach((t) => (t.state = 'blocked'));
     if (!db.inbox.some((i) => i.kind === 'spend_cap' && i.state === 'open')) {
       openItem('spend_cap', "Today's cap is reached", null, null, {
-        message: `Applicant Reader stopped because today's spend reached the $${capUsd().toFixed(2)} cap. Raise it by $5.00 for today, or wait until tomorrow.`,
+        message: `${agent.name} stopped because today's spend reached the $${capUsd().toFixed(2)} cap. Raise it by $5.00 for today, or wait until tomorrow.`,
         today_usd: db.spend, cap_usd: capUsd(),
       });
     }
@@ -268,40 +453,99 @@ function runNext() {
     return;
   }
   task.state = 'running';
-  db.worker.status = 'running';
+  agent.status = 'running';
   runs += 1;
-  log('task.started', 'agent', db.worker.name);
+  log('task.started', 'agent', agent.name);
   const failThis = flags.error && task.subject_ref === 'app-1003' && !task.error;
   later(DELAY, () => {
-    db.worker.status = 'idle';
+    agent.status = 'idle';
     if (failThis) {
       task.state = 'failed';
       task.error = { code: 'timeout', message: 'The run took longer than 240 seconds and was stopped.' };
       openItem('agent_error', `Couldn't draft ${task.subject_label}`, task, null, {
-        message: 'Applicant Reader ran out of time on this one and stopped. Nothing was sent. You can try again or dismiss it.',
+        message: `${agent.name} ran out of time on this one and stopped. Nothing was sent. You can try again or dismiss it.`,
       });
-      log('task.failed', 'agent', db.worker.name, { details: { error: task.error } });
+      log('task.failed', 'agent', agent.name, { details: { error: task.error } });
     } else {
-      const a = APPLICANTS.find((x) => x.id === task.subject_ref);
-      task.state = 'needs_you';
-      task.result = { applicant_id: a.id, ...a.page, sources: ['application record', 'entry-rules.md'] };
-      task.finished_at = now();
-      const item = openItem('draft_review', 'Draft page ready', task, a.name, { agent_name: db.worker.name });
-      db.firstDraftDelivered = true;
-      log('draft.delivered', 'agent', db.worker.name, { details: { needs_you_id: item.id } });
+      finishTask(task, agent);
     }
-    spend(flags.cap ? 2.6 : 0.07, db.worker.name);
+    spend(flags.cap ? 2.6 : 0.07, agent.name);
     runNext();
   });
 }
 
+function finishTask(task, agent) {
+  const tr = trustOf(agent.id, task.type_key);
+  task.rung = tr.rung;
+  task.finished_at = now();
+  if (task.kind === 'general') {
+    task.result = generalDraft(task);
+  } else {
+    const a = ALL_APPLICANTS.find((x) => x.id === task.subject_ref);
+    task.result = { applicant_id: a.id, ...a.page, sources: ['application record', 'entry-rules.md'] };
+  }
+  log('task.finished', 'agent', agent.name, { details: { type: task.type_key } });
+  bumpScore(agent.id);
+  const actionReq = task.kind === 'applicant' && tr.rung !== 'shadow'
+    ? [{ id: randomUUID(), task_id: task.id, agent_id: agent.id, action: 'mark_reviewed', params: { applicant_id: task.subject_ref }, state: 'waiting' }]
+    : [];
+  for (const pa of actionReq) {
+    db.p1.actions.push(pa);
+    log('action.requested', 'agent', agent.name, { details: { pending_action_id: pa.id, action: pa.action, summary: `mark ${task.subject_ref} reviewed` } });
+  }
+  let toReview = tr.rung === 'shadow' || tr.rung === 'copilot';
+  if (tr.rung === 'solo') {
+    tr.since_sample += 1;
+    if (tr.since_sample >= 5) {
+      tr.since_sample = 0;
+      toReview = true;
+      task.sampled = true;
+      log('result.sampled', 'system', null, { details: { agent_id: agent.id, type: task.type_key } });
+    }
+  }
+  if (toReview) {
+    task.state = 'needs_you';
+    task.result_state = 'draft';
+    const title = task.kind === 'general' ? `Draft: ${task.subject_label}` : `Draft page: ${task.subject_label}`;
+    const body = { agent_name: agent.name };
+    if (task.sampled) body.sampled = true;
+    if (tr.rung === 'copilot' && actionReq.length) {
+      body.pending_action_ids = actionReq.map((x) => x.id);
+      body.actions = actionReq.map((x) => ({ id: x.id, action: x.action, label: 'Mark reviewed' }));
+    }
+    const item = openItem('draft_review', title, task, task.subject_label, body);
+    db.firstDraftDelivered = true;
+    log('draft.delivered', 'agent', agent.name, { details: { needs_you_id: item.id } });
+  } else {
+    task.state = 'done';
+    task.result_state = 'shipped';
+    log('result.shipped', 'system', null, { details: { agent_id: agent.id, type: task.type_key, rung: tr.rung } });
+    for (const pa of actionReq) runAction(pa);
+  }
+}
+
+function bumpScore(agentId) {
+  const k = dayKeyOf(db.p1.day);
+  db.p1.finishedByDay[k] = (db.p1.finishedByDay[k] || 0) + 1;
+  db.p1.finishedByAgent[agentId] = (db.p1.finishedByAgent[agentId] || 0) + 1;
+  if (db.p1.boss?.state === 'running') {
+    db.p1.boss.shipped.push({ task_id: randomUUID(), label: 'task' });
+  }
+}
+
 function maybeComplete() {
-  if (!db.brief || db.brief.state !== 'confirmed') return;
-  if (db.tasks.some((t) => ['queued', 'running', 'blocked'].includes(t.state))) return;
-  db.brief.state = 'completed';
-  db.brief.completed_at = now();
-  log('brief.completed', 'system', null, { details: { tasks: db.tasks.length } });
-  say(`All ${db.tasks.length} drafts are in Needs You. Nothing was sent to anyone.`);
+  for (const b of db.briefs) {
+    if (b.state !== 'confirmed') continue;
+    const mine = db.tasks.filter((t) => t.brief_id === b.id);
+    if (!mine.length || mine.some((t) => ['queued', 'running', 'blocked'].includes(t.state))) continue;
+    b.state = 'completed';
+    b.completed_at = now();
+    log('brief.completed', 'system', null, { details: { tasks: mine.length } });
+    if (b.type_key === 'applicant_review' && !b.announced) {
+      b.announced = true;
+      say(`All ${mine.length} drafts are in Needs You. Nothing was sent to anyone.`);
+    }
+  }
 }
 
 function openItem(kind, title, task, subject, body) {
@@ -332,13 +576,57 @@ function validPage(p) {
   return null;
 }
 
+function validGeneral(p) {
+  if (!p || typeof p !== 'object') return 'edited_result must be an object.';
+  for (const k of ['title', 'summary', 'draft']) if (typeof p[k] !== 'string' || !p[k].trim()) return `${k} is required.`;
+  if (p.draft.length > 6000) return 'draft is too long.';
+  for (const k of ['assumptions', 'questions', 'sources']) if (!Array.isArray(p[k]) || p[k].some((x) => typeof x !== 'string')) return `${k} must be a list of strings.`;
+  const allowed = new Set(['title', 'summary', 'draft', 'assumptions', 'questions', 'sources']);
+  for (const k of Object.keys(p)) if (!allowed.has(k)) return `Unknown field ${k}.`;
+  return null;
+}
+
+function liveGrant(agentId, action) {
+  return db.p1.grants.find((g) => g.agent_id === agentId && g.action === action && !g.revoked_at && Date.parse(g.expires_at) > nowMs());
+}
+
+function runAction(pa) {
+  const agent = agentById(pa.agent_id);
+  const grant = liveGrant(pa.agent_id, pa.action);
+  if (!grant) {
+    const already = db.p1.actions.some((x) => x !== pa && x.state === 'blocked' && x.agent_id === pa.agent_id && x.action === pa.action);
+    pa.state = 'blocked';
+    if (!already) {
+      log('task.blocked_on_access', 'system', null, {
+        details: { agent_id: agent.id, agent_name: agent.name, type: 'applicant_review', action: pa.action, action_label: 'mark applicants reviewed', scope_label: 'Status only', days: 7 },
+      });
+    }
+  } else {
+    pa.state = 'done';
+    pa.grant_id = grant.id;
+    log('action.executed', 'system', null, { details: { pending_action_id: pa.id, action: pa.action, grant_id: grant.id } });
+  }
+  syncActionStates();
+}
+
+// Mirror each pending action's state onto the Needs You item it rode on (so the page can show it).
+function syncActionStates() {
+  for (const item of db.inbox) {
+    if (!Array.isArray(item.body?.actions)) continue;
+    item.body.actions = item.body.actions.map((a) => {
+      const pa = db.p1.actions.find((x) => x.id === a.id);
+      return pa ? { ...a, state: pa.state } : a;
+    });
+  }
+}
+
 function resolveItem(item, { action, edited_result, note }) {
   const task = db.tasks.find((t) => t.id === item.task_id);
   const allowed = { draft_review: ['approve', 'approve_edited', 'send_back'], spend_cap: ['raise_cap', 'wait'], agent_error: ['retry', 'dismiss'] }[item.kind];
-  if (!allowed.includes(action)) return [400, { error: 'bad_action', message: `Action ${action} does not fit a ${item.kind} item.` }];
+  if (!allowed || !allowed.includes(action)) return [400, { error: 'bad_action', message: `Action ${action} does not fit a ${item.kind} item.` }];
   if (action === 'approve_edited') {
-    const err = validPage(edited_result);
-    if (err) return [400, { error: 'invalid_result', message: err }];
+    const errText = task?.kind === 'general' ? validGeneral(edited_result) : validPage(edited_result);
+    if (errText) return [400, { error: 'invalid_result', message: errText }];
     task.result = edited_result;
   }
   if (action === 'send_back' && !(typeof note === 'string' && note.trim())) return [400, { error: 'note_required', message: 'A note is required.' }];
@@ -350,7 +638,31 @@ function resolveItem(item, { action, edited_result, note }) {
     task.reviewed_at = now();
     task.result_state = { approve: 'approved_untouched', approve_edited: 'approved_edited', send_back: 'sent_back' }[action];
     if (note) task.review_note = note;
-    log(`result.${task.result_state}`, 'member', db.owner.name, { details: { note } });
+    log(`result.${task.result_state}`, 'member', db.owner.name, { details: { agent_id: task.agent_id, type: task.type_key, note } });
+    const tr = trustOf(task.agent_id, task.type_key);
+    if (action === 'approve') tr.streak += 1;
+    else {
+      const from = tr.rung;
+      const to = RUNGS[Math.max(RUNGS.indexOf(from) - 1, 0)];
+      tr.streak = 0;
+      if (to !== from) {
+        tr.rung = to;
+        log('trust.demoted', 'system', null, { details: { type: task.type_key, from, to, reason: action } });
+      }
+    }
+    const ids = item.body?.pending_action_ids || [];
+    for (const id of ids) {
+      const pa = db.p1.actions.find((x) => x.id === id);
+      if (!pa || pa.state !== 'waiting') continue;
+      if (action === 'approve') {
+        log('action.approved', 'member', db.owner.name, { details: { pending_action_id: id, action: pa.action } });
+        runAction(pa);
+      } else {
+        pa.state = 'declined';
+        log('action.declined', 'member', db.owner.name, { details: { pending_action_id: id, action: pa.action } });
+      }
+    }
+    syncActionStates();
   }
   if (action === 'raise_cap') {
     db.capRaised += 5;
@@ -368,6 +680,411 @@ function resolveItem(item, { action, edited_result, note }) {
   return [200, { ok: true }];
 }
 
+// ---------- Phase 1: the guide (rules over the mock's state) ----------
+function fill(text, vars) {
+  return String(text || '').replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : `{${k}}`));
+}
+
+function blockedSubject(key) {
+  if (db.p1.accepted.has(key)) return true;
+  const until = db.p1.snoozed[key];
+  return until != null && until > db.p1.day;
+}
+
+// The first offer whose trigger holds, in framework order. Mirrors P1.4 loosely.
+function candidates() {
+  const p = db.p1;
+  const out = [];
+  const applicantTasks = db.tasks.filter((t) => t.type_key === 'applicant_review').length;
+  const completed = db.briefs.some((b) => b.state === 'completed' && b.completed_at && localKey(Date.parse(b.completed_at)) < dayKeyOf(p.day));
+  for (const m of MODULE_ORDER) {
+    const u = UNLOCK[m];
+    if (!u) continue;
+    if (p.modules[m] === 'unlocked' && !u.repeat) continue;
+    if (m === 'load_map' && completed && !blockedSubject('load_map')) {
+      out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'load_map', vars: {} });
+    }
+    if (m === 'roster') {
+      for (const [key, t] of Object.entries(p.types)) {
+        if (key === 'general' || t.specialist) continue;
+        const n = db.tasks.filter((x) => x.type_key === key).length;
+        const sk = `roster:${key}`;
+        if (n >= 5 && !blockedSubject(sk)) out.push({ module: m, kind: u.kind, subject: { type: key, agent_id: key === 'applicant_review' ? db.worker.id : null, count: n }, subject_key: sk, vars: { count: n, type: t.label.toLowerCase() } });
+      }
+    }
+    if (m === 'trust_ladder') {
+      for (const a of db.agents) {
+        for (const [typeKey, tr] of Object.entries(p.trust[a.id] || {})) {
+          if (tr.streak < 5 || tr.rung === 'silent') continue;
+          const to = RUNGS[RUNGS.indexOf(tr.rung) + 1];
+          const sk = `trust_ladder:${a.id}:${typeKey}:${to}`;
+          if (!blockedSubject(sk)) out.push({ module: m, kind: u.kind, subject: { agent_id: a.id, type: typeKey, from: tr.rung, to }, subject_key: sk, vars: { agent: a.name, streak: tr.streak, next_rung: RUNG_NAME[to] } });
+        }
+      }
+    }
+    if (m === 'keyring') {
+      const blocked = p.actions.find((x) => x.state === 'blocked');
+      if (blocked) {
+        const a = agentById(blocked.agent_id);
+        const sk = `keyring:${a.id}:${blocked.action}`;
+        if (!blockedSubject(sk)) out.push({ module: m, kind: u.kind, subject: { agent_id: a.id, action: blocked.action, scope_label: 'Status only', days: 7 }, subject_key: sk, vars: { agent: a.name, action_label: 'mark applicants reviewed', scope_label: 'Status only', days: 7 } });
+      }
+    }
+    if (m === 'scoreboard' && p.day >= 8 && !blockedSubject('scoreboard')) {
+      out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'scoreboard', vars: { count: score().this_week } });
+    }
+  }
+  return out;
+}
+
+function evaluate() {
+  const p = db.p1;
+  if (flags.phase0 || p.offer || p.offersToday >= (FRAMEWORK.limits?.offers_per_day || 1)) return;
+  const [c] = candidates();
+  if (!c) return;
+  makeOffer(c);
+}
+
+function makeOffer(c) {
+  const p = db.p1;
+  const u = UNLOCK[c.module];
+  const t = TWEAK[c.module] || { fields: [] };
+  const offer = {
+    id: randomUUID(), module: c.module, kind: c.kind, say: fill(u.say, c.vars), cta: u.cta, subject: c.subject,
+    subject_key: c.subject_key, tweak_fields: t.fields, requires_tweak: Boolean(t.requires), created_at: now(),
+  };
+  p.offer = offer;
+  p.offersToday += 1;
+  if (p.modules[c.module] === 'locked') p.modules[c.module] = 'offered';
+  say(offer.say, 'notice', { offer_id: offer.id });
+  log('offer.made', 'agent', db.chief.name, { details: { module: c.module, kind: c.kind, subject_key: c.subject_key, say: offer.say } });
+}
+
+function unlockModule(m) {
+  const from = db.p1.modules[m];
+  if (from === 'unlocked') return;
+  db.p1.modules[m] = 'unlocked';
+  log('module.state_changed', 'system', null, { details: { module: m, from, to: 'unlocked' } });
+}
+
+function answerOffer(offer, answerKind, tweak) {
+  const p = db.p1;
+  if (!['accepted', 'tweaked', 'snoozed'].includes(answerKind)) return [400, { error: 'bad_answer', message: 'Answer must be accepted, tweaked or snoozed.' }];
+  if (answerKind !== 'snoozed' && offer.requires_tweak && answerKind !== 'tweaked') return [400, { error: 'tweak_required', message: 'Name the specialist first.' }];
+  if (answerKind === 'tweaked') {
+    if (!tweak || typeof tweak !== 'object') return [400, { error: 'bad_tweak', message: 'Missing fields.' }];
+    if (offer.module === 'roster') {
+      const name = typeof tweak.name === 'string' ? tweak.name.trim() : '';
+      if (name.length < 1 || name.length > 24) return [400, { error: 'bad_tweak', message: 'Pick a name of 1 to 24 characters.' }];
+      if (db.agents.some((a) => a.name.toLowerCase() === name.toLowerCase() && a.id !== offer.subject.agent_id)) return [400, { error: 'bad_tweak', message: 'Another agent already has that name.' }];
+    }
+    if (offer.module === 'keyring' && tweak.days != null && !(Number.isInteger(tweak.days) && tweak.days >= 1 && tweak.days <= 30)) {
+      return [400, { error: 'bad_tweak', message: 'Days must be a whole number from 1 to 30.' }];
+    }
+  }
+  p.offer = null;
+  log('offer.answered', 'member', db.owner.name, { details: { module: offer.module, kind: offer.kind, answer: answerKind, tweak: tweak || null } });
+  if (answerKind === 'snoozed') {
+    p.snoozed[offer.subject_key] = p.day + (FRAMEWORK.limits?.snooze_days || 3);
+    if (p.modules[offer.module] === 'offered') p.modules[offer.module] = 'snoozed';
+    if (!db.sync) say('Okay. I will ask again in a few days.');
+    return [200, { ok: true }];
+  }
+  p.accepted.add(offer.subject_key);
+  const fx = EFFECTS[offer.module];
+  if (fx) fx(offer, tweak || {});
+  unlockModule(offer.module);
+  evaluate();
+  return [200, { ok: true }];
+}
+
+const EFFECTS = {
+  load_map() {
+    seedLoadItems();
+    say(`Here it is. ${db.p1.loadItems.filter((i) => i.state === 'open').length} things still on you, sorted into keep and hand off.`);
+  },
+  roster(offer, tweak) {
+    const { type } = offer.subject;
+    const name = tweak.name.trim();
+    if (type === 'applicant_review') {
+      const a = db.worker;
+      const from = a.name;
+      a.name = name;
+      a.specialist = true;
+      a.type = { key: type, label: typeLabel(type) };
+      db.p1.types[type].specialist = a.id;
+      log('agent.renamed', 'member', db.owner.name, { details: { from, to: name } });
+      for (const item of db.inbox) if (item.body?.agent_name === from) item.body.agent_name = name;
+      say(`${name} now owns every applicant review.`);
+    } else {
+      const drafterTrust = trustOf('agent-drafter', type);
+      const a = { id: `agent-${randomUUID().slice(0, 8)}`, name, status: 'idle', model: 'claude-sonnet-5-5', specialist: true, type: { key: type, label: typeLabel(type) } };
+      db.agents.push(a);
+      db.p1.trust[a.id] = { [type]: { ...drafterTrust } };
+      db.p1.types[type].specialist = a.id;
+      for (const t of db.tasks) if (t.type_key === type && t.state === 'queued') t.agent_id = a.id;
+      log('agent.created', 'member', db.owner.name, { details: { name, type, specialist: true, from_agent_id: 'agent-drafter' } });
+      say(`${name} takes every ${typeLabel(type).toLowerCase()} task from now on.`);
+    }
+  },
+  trust_ladder(offer) {
+    const { agent_id, type, from, to } = offer.subject;
+    const tr = trustOf(agent_id, type);
+    tr.rung = to;
+    tr.streak = 0;
+    tr.since_sample = 0;
+    log('trust.promoted', 'member', db.owner.name, { details: { type, from, to } });
+    say(`${agentById(agent_id).name} is at ${RUNG_NAME[to]} now.`);
+  },
+  keyring(offer, tweak) {
+    const s = offer.subject;
+    const days = Math.min(tweak.days ?? s.days ?? 7, 30);
+    const g = {
+      id: randomUUID(), agent_id: s.agent_id, agent_name: agentById(s.agent_id).name, action: s.action, action_label: 'mark applicants reviewed',
+      scope: s.scope_label, expires_at: new Date(nowMs() + days * DAY_MS).toISOString(), revoked_at: null, expired_logged: false,
+    };
+    db.p1.grants.push(g);
+    log('grant.created', 'member', db.owner.name, { details: { grant_id: g.id, agent_id: g.agent_id, action: g.action, scope: g.scope, days, expires_at: g.expires_at } });
+    for (const pa of db.p1.actions.filter((x) => x.state === 'blocked' && x.agent_id === s.agent_id)) runAction(pa);
+    say(`Granted for ${days} days. ${g.agent_name} marked the waiting applicants reviewed.`);
+  },
+  scoreboard() {
+    say('Pick an afternoon. I will keep the list.');
+  },
+};
+
+// ---------- Phase 1: Load Map ----------
+function addLoadItem(fields, source = 'owner', actor = 'member') {
+  const item = {
+    id: randomUUID(), title: '', detail: '', bucket: 'undecided', reason: '', type_key: null, type_label: null,
+    source, source_event_id: null, state: 'open', brief_id: null, created_at: now(), updated_at: now(), ...fields,
+  };
+  db.p1.loadItems.push(item);
+  log('loadmap.item_added', actor, actor === 'member' ? db.owner.name : db.chief.name, { details: { title: item.title, bucket: item.bucket, source } });
+  return item;
+}
+
+function seedLoadItems() {
+  if (db.p1.loadItems.length) return;
+  const applicantBrief = db.briefs.find((b) => b.type_key === 'applicant_review' && b.state !== 'draft');
+  addLoadItem({ title: 'Review new member applications', bucket: 'hand_off', type_key: 'applicant_review', type_label: 'applicant reviews', state: applicantBrief ? 'handed_off' : 'open', brief_id: applicantBrief?.id || null, reason: 'Already handed off.' }, 'answer', 'agent');
+  addLoadItem({ title: 'Follow up with members after intros', bucket: 'hand_off', type_key: 'member_followups', type_label: 'member follow-ups', reason: 'Same shape every week. You approve each one.' }, 'answer', 'agent');
+  addLoadItem({ title: 'Weekly session invites', bucket: 'hand_off', type_key: 'session_invites', type_label: 'session invites', reason: 'A draft from last week plus this week\'s date.' }, 'answer', 'agent');
+  addLoadItem({ title: 'Refund requests', bucket: 'keep', reason: 'Money decisions stay with you.' }, 'answer', 'agent');
+  addLoadItem({ title: 'Ambassador outreach', bucket: 'keep', reason: 'Relationships stay with you.' }, 'answer', 'agent');
+  addLoadItem({ title: 'Update the pricing page copy', bucket: 'undecided', reason: 'Pricing is yours. Drafting the copy could be handed off.' }, 'answer', 'agent');
+}
+
+function loadMapState() {
+  const items = db.p1.loadItems.filter((i) => i.state !== 'dropped');
+  const counts = { keep: 0, hand_off: 0, undecided: 0, handed_off: 0 };
+  for (const i of items) {
+    if (i.state === 'open') counts[i.bucket] += 1;
+    else counts.handed_off += 1;
+  }
+  return { items, counts };
+}
+
+function handOff(item) {
+  const key = item.type_key || 'general';
+  if (!db.p1.types[key]) db.p1.types[key] = { key, label: item.type_label ? item.type_label[0].toUpperCase() + item.type_label.slice(1) : key, specialist: null };
+  const agentId = db.p1.types[key].specialist || 'agent-drafter';
+  trustOf(agentId, key);
+  const b = newBrief({ type_key: key, load_item_id: item.id, source_answer: `${item.title}${item.detail ? `\n${item.detail}` : ''}` });
+  item.state = 'handed_off';
+  item.brief_id = b.id;
+  item.updated_at = now();
+  log('loadmap.item_handed_off', 'member', db.owner.name, { details: { brief_id: b.id, type: key } });
+  say("Let's hand that off. I'll draft the brief.");
+  db.chief.status = 'running';
+  later(DELAY, () => {
+    const worker = agentById(agentId);
+    Object.assign(b, {
+      state: 'draft',
+      goal: `Draft "${item.title}" for you to review.`,
+      done_looks_like: 'One draft in Needs You you can approve, edit or send back.',
+      limits: 'Draft only. Nothing is sent to anyone. No pricing or refund decisions.',
+      check_in: 'The draft lands in Needs You when it is done.',
+      access_needed: 'None beyond what you tell it.',
+      chief_note: `${worker.name} takes this one. Check the brief, then confirm.`,
+    });
+    db.chief.status = 'idle';
+    say(b.chief_note, 'brief_card', { brief_id: b.id });
+    log('brief.drafted', 'agent', db.chief.name, { details: { matched_answer: true } });
+  });
+  return b;
+}
+
+// ---------- Phase 1: days, feed, question, boss, score ----------
+function advance(hours) {
+  const p = db.p1;
+  p.offsetMs += hours * 3600 * 1000;
+  p.hour += hours;
+  while (p.hour >= 24) {
+    p.hour -= 24;
+    newDay();
+  }
+  tick();
+}
+
+function tick() {
+  const p = db.p1;
+  for (const g of p.grants) {
+    if (!g.revoked_at && !g.expired_logged && Date.parse(g.expires_at) <= nowMs()) {
+      g.expired_logged = true;
+      log('grant.expired', 'system', null, { details: { grant_id: g.id, action: g.action } });
+    }
+  }
+  if (p.boss?.state === 'running' && Date.parse(p.boss.ends_at) <= nowMs()) endBoss(p.bossMemberActs ? 'interrupted' : 'cleared');
+  evaluate();
+}
+
+function newDay() {
+  const p = db.p1;
+  p.day += 1;
+  p.offersToday = 0;
+  log('day.started', 'system', null, { details: { day: dayKeyOf(p.day) } });
+  if (db.briefs.length && db.chief.name) {
+    say(DAY_Q, 'text', { daily: true });
+    log('chief.asked', 'agent', db.chief.name, { details: { question: DAY_Q, daily: true, day: dayKeyOf(p.day) } });
+    p.dayQuestionOpen = true;
+  }
+  feed(2);
+}
+
+function feed(n) {
+  const p = db.p1;
+  const standing = db.briefs.find((b) => b.standing);
+  if (!standing) return;
+  const ids = [];
+  for (let i = 0; i < n && p.poolIndex < POOL.length; i++, p.poolIndex++) {
+    const a = POOL[p.poolIndex];
+    ids.push(a.id);
+    newTask(standing, { subject_ref: a.id, subject_label: a.name, agent_id: applicantAgent().id, standing: true });
+  }
+  if (ids.length) {
+    log('sample.fed', 'system', null, { details: { count: ids.length, ids } });
+    later(300, runNext);
+  }
+}
+
+function answerDaily(text) {
+  const p = db.p1;
+  ownerSays(text);
+  p.dayQuestionOpen = false;
+  log('owner.answered', 'member', db.owner.name, { details: { text, daily: true, day: dayKeyOf(p.day) } });
+  if (p.modules.load_map === 'unlocked') {
+    const parts = text.split(/(?:\.\s+|,\s+|\band\b)/i).map((x) => x.trim().replace(/\.$/, '')).filter((x) => x.length > 2).slice(0, 4);
+    for (const t of parts) addLoadItem({ title: t[0].toUpperCase() + t.slice(1, 80), bucket: 'undecided' }, 'answer', 'agent');
+    say(`Got it. ${parts.length} new on your Load Map.`);
+  } else {
+    say("Noted. I'm keeping a list.");
+  }
+}
+
+function score() {
+  const p = db.p1;
+  const by_day = [];
+  for (let d = p.day - 6; d <= p.day; d++) by_day.push({ day: dayKeyOf(d), n: d >= 1 ? p.finishedByDay[dayKeyOf(d)] || 0 : 0 });
+  let last = 0;
+  for (let d = p.day - 13; d <= p.day - 7; d++) if (d >= 1) last += p.finishedByDay[dayKeyOf(d)] || 0;
+  return {
+    this_week: by_day.reduce((s, x) => s + x.n, 0),
+    last_week: last,
+    by_day,
+    by_agent: db.agents.map((a) => ({ agent_id: a.id, name: a.name, n: p.finishedByAgent[a.id] || 0 })).filter((a) => a.n > 0),
+  };
+}
+
+function startBoss() {
+  const p = db.p1;
+  const b = {
+    id: randomUUID(), kind: 'afternoon', state: 'running', started_at: now(), ends_at: new Date(nowMs() + 4 * 3600 * 1000).toISOString(),
+    ended_at: null, report: null, shipped: [],
+  };
+  p.boss = b;
+  p.bossMemberActs = 0;
+  log('boss.started', 'member', db.owner.name, { details: { boss_id: b.id, kind: b.kind, ends_at: b.ends_at } });
+  say("Go. I'll keep the list.");
+  return b;
+}
+
+function endBoss(state) {
+  const p = db.p1;
+  const b = p.boss;
+  // The agents kept going while the owner was away: three shipped, one stalled.
+  const shippedLabels = ['Applicant page: Amara Osei', 'Applicant page: Lukas Brandt', 'Draft: Weekly session invites'];
+  const report = {
+    shipped: shippedLabels.map((label) => ({ task_id: randomUUID(), label })),
+    stalled: [{ task_id: randomUUID(), label: 'Applicant page: Mei Chen', why: 'Hit the run time limit. Waiting for a retry.' }],
+    waited: db.inbox.filter((i) => i.state === 'open' && Date.parse(i.created_at) >= Date.parse(b.started_at)).map((i) => ({ needs_you_id: i.id, title: i.title })),
+  };
+  if (!report.waited.length) report.waited.push({ needs_you_id: randomUUID(), title: 'Draft page: Mei Chen' });
+  b.state = state;
+  b.ended_at = now();
+  b.report = report;
+  if (state === 'cleared') p.bossCleared = true;
+  log('boss.ended', state === 'ended_early' ? 'member' : 'system', state === 'ended_early' ? db.owner.name : null, {
+    details: { boss_id: b.id, state, shipped: report.shipped.length, stalled: report.stalled.length, waited: report.waited.length },
+  });
+  say(`Back. ${report.shipped.length} shipped, ${report.stalled.length} stalled, ${report.waited.length} waited for you.`);
+  return b;
+}
+
+function bossShape(b) {
+  if (!b) return null;
+  const { id, kind, state, started_at, ends_at, ended_at, report } = b;
+  return { id, kind, state, started_at, ends_at, ended_at, report };
+}
+
+function agentsState() {
+  return db.agents.map((a) => ({
+    id: a.id,
+    name: a.name,
+    specialist: a.specialist,
+    type: a.type,
+    status: a.status,
+    rungs: Object.entries(db.p1.trust[a.id] || {}).map(([k, t]) => ({ type_key: k, type_label: typeLabel(k), rung: t.rung, streak: t.streak })),
+  }));
+}
+
+function grantStatus(g) {
+  if (g.revoked_at) return 'revoked';
+  if (Date.parse(g.expires_at) <= nowMs()) return 'expired';
+  return 'active';
+}
+
+function keyringState() {
+  return {
+    grants: db.p1.grants.map((g) => ({ id: g.id, agent_name: g.agent_name, action_label: g.action_label, scope: g.scope, expires_at: g.expires_at, status: grantStatus(g) })),
+  };
+}
+
+function phase1State() {
+  const p = db.p1;
+  const modules = { ...p.modules };
+  const firstLocked = MODULE_ORDER.find((m) => modules[m] === 'locked');
+  return {
+    day: p.day,
+    today: dayKeyOf(p.day),
+    dev_clock: flags.devClock,
+    now: now(),
+    offer: p.offer
+      ? (({ id, module, kind, say: s, cta, subject, tweak_fields, requires_tweak, created_at }) => ({ id, module, kind, say: s, cta, subject, tweak_fields, requires_tweak, created_at }))(p.offer)
+      : null,
+    modules,
+    next_locked: firstLocked ? { module: firstLocked, title: UNLOCK[firstLocked].title, hint: UNLOCK[firstLocked].hint } : null,
+    score: modules.scoreboard === 'unlocked' ? score() : null,
+    boss: bossShape(p.boss),
+    boss_available: modules.scoreboard === 'unlocked' && !p.bossCleared && p.boss?.state !== 'running',
+    day_question_open: p.dayQuestionOpen,
+    load_map: modules.load_map === 'unlocked' ? loadMapState() : null,
+    agents: agentsState(),
+    keyring: modules.keyring === 'unlocked' ? keyringState() : null,
+    actions_blocked: p.actions.filter((x) => x.state === 'blocked').length,
+  };
+}
+
 // ---------- derived state ----------
 function stage(req) {
   if (!db.owner) return 'setup';
@@ -377,30 +1094,46 @@ function stage(req) {
   if (!b) return 'ask';
   if (b.state === 'drafting') return 'drafting';
   if (b.state === 'draft') return 'brief_review';
-  if (db.tasks.some((t) => t.result)) return 'results';
+  if (db.tasks.some((t) => t.brief_id === b.id && t.result)) return 'results';
   return 'working';
 }
 
 function counts() {
-  const c = { total: db.tasks.length, queued: 0, running: 0, needs_you: 0, done: 0, failed: 0, blocked: 0 };
-  for (const t of db.tasks) c[t.state] = (c[t.state] || 0) + 1;
+  const c = { total: 0, queued: 0, running: 0, needs_you: 0, done: 0, failed: 0, blocked: 0 };
+  for (const t of db.tasks) {
+    if (t.brief_id !== db.brief?.id) continue;
+    c.total += 1;
+    c[t.state] = (c[t.state] || 0) + 1;
+  }
   return c;
+}
+
+function briefShape(b) {
+  if (!b) return null;
+  const { id, state, goal, done_looks_like, limits, check_in, access_needed, chief_note, source_answer, created_at, confirmed_at, completed_at } = b;
+  return { id, state, goal, done_looks_like, limits, check_in, access_needed, chief_note, source_answer, created_at, confirmed_at, completed_at };
+}
+
+function taskShape(t) {
+  if (!t) return null;
+  const { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at, sampled, rung } = t;
+  return { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at, sampled, rung };
 }
 
 function fullState(req) {
   const s = stage(req);
   const company = { id: 'co-1', name: 'High Signal', red_lines: RED_LINES };
   if (s === 'setup' || s === 'login') return { stage: s, simulate: flags.simulate, company: { name: company.name } };
-  return {
+  const base = {
     stage: s,
     simulate: flags.simulate,
     me: { id: 'member-1', name: db.owner.name },
     company,
     chief: db.chief,
-    worker: db.worker,
-    modules: db.modules,
+    worker: { id: db.worker.id, name: db.worker.name, status: db.worker.status, model: db.worker.model },
+    modules: { ...db.modules, load_map: 'locked' },
     show_load_map_card: db.firstDraftDelivered,
-    brief: db.brief,
+    brief: briefShape(db.brief),
     tasks: counts(),
     inbox_open: db.inbox.filter((i) => i.state === 'open').length,
     chat_pending: db.chatPending,
@@ -409,9 +1142,14 @@ function fullState(req) {
       ? { api_key_source: 'ANTHROPIC_API_KEY', warning: 'An API key is in use, so runs are billed to that key instead of your Claude plan.' }
       : { api_key_source: flags.simulate ? null : 'oauth', warning: null },
   };
+  if (flags.phase0) return base;
+  const p1 = phase1State();
+  return { ...base, ...p1, modules: { ...db.modules, ...p1.modules } };
 }
 
-// ---------- seeding straight into a stage ----------
+// ---------- seeding straight into a stage or scenario ----------
+const P1_STEPS = ['p1-day2', 'p1-day3', 'p1-day4', 'p1-day5', 'p1-copilot', 'p1-keyring', 'p1-keyring-on', 'p1-day8', 'p1-boss', 'p1-report'];
+
 function seed(start) {
   if (start === 'setup') return;
   db.owner = { name: 'Michael', password: PASSWORD };
@@ -425,6 +1163,9 @@ function seed(start) {
   timers = [];
   finishBriefDraft('applications');
   if (start === 'brief_review') return;
+
+  if (start.startsWith('p1-')) return seedPhase1(start);
+
   confirmBrief();
   timers.forEach(clearTimeout);
   timers = [];
@@ -436,14 +1177,10 @@ function seed(start) {
   // results: run three tasks synchronously so the inbox has drafts, keep the rest flowing.
   for (let i = 0; i < 3; i++) {
     const t = db.tasks[i];
-    const a = APPLICANTS[i];
-    t.state = 'needs_you';
-    t.result = { applicant_id: a.id, ...a.page, sources: ['application record', 'entry-rules.md'] };
-    t.finished_at = now();
-    openItem('draft_review', 'Draft page ready', t, a.name, { agent_name: 'Applicant Reader' });
+    t.state = 'running';
+    finishTask(t, db.worker);
     spend(0.07, 'Applicant Reader');
   }
-  db.firstDraftDelivered = true;
   if (flags.error) {
     const t = db.tasks[3];
     t.state = 'failed';
@@ -462,6 +1199,99 @@ function seed(start) {
     return;
   }
   if (process.env.MOCK_HOLD !== '1') later(800, runNext);
+}
+
+const approveOpen = (pred, n = Infinity) => {
+  for (const item of db.inbox.filter((i) => i.state === 'open' && i.kind === 'draft_review' && pred(i)).slice(0, n)) resolveItem(item, { action: 'approve' });
+};
+const answerCurrentOffer = (kind, tweak) => db.p1.offer && answerOffer(db.p1.offer, kind, tweak);
+
+// Phase 1 scenarios run the real mock flow synchronously, one day at a time.
+function seedPhase1(target) {
+  const interrupted = target === 'p1-report-interrupted';
+  const goal = interrupted ? 'p1-report' : target;
+  const upto = P1_STEPS.indexOf(goal);
+  db.sync = true;
+  // Day 1: the Phase 0 brief runs and the owner approves three pages.
+  confirmBrief();
+  approveOpen(() => true, 3);
+  const steps = {
+    'p1-day2': () => {
+      advance(24); // Load Map offer, daily question, two new applicants
+    },
+    'p1-day3': () => {
+      answerCurrentOffer('accepted');
+      approveOpen(() => true, 2); // streak 5 on applicant reviews
+      answerDaily('I chased three members for intro follow-ups and rewrote the session invite again.');
+      const followups = db.p1.loadItems.find((i) => i.type_key === 'member_followups');
+      handOff(followups);
+      confirmBrief(db.brief);
+      advance(24); // day 3: daily question; the applicant Roster offer comes up and is snoozed
+      if (db.p1.offer) answerOffer(db.p1.offer, 'snoozed');
+    },
+    'p1-day4': () => {
+      // Five follow-up drafts later the Roster offer is due.
+      for (let i = 0; i < 4; i++) {
+        const it = addLoadItem({ title: `Follow up with intro group ${i + 2}`, bucket: 'hand_off', type_key: 'member_followups', type_label: 'member follow-ups' });
+        handOff(it);
+        confirmBrief(db.brief);
+      }
+      approveOpen((i) => i.body?.agent_name === 'Drafter');
+      db.p1.dayQuestionOpen = false;
+      advance(24); // Roster offer for member follow-ups
+    },
+    'p1-day5': () => {
+      answerCurrentOffer('tweaked', { name: 'Follow-up Writer' });
+      db.p1.dayQuestionOpen = false;
+      advance(24); // roster for applicant review or trust promotion
+      while (db.p1.offer && db.p1.offer.module !== 'trust_ladder') answerOffer(db.p1.offer, 'snoozed'), (db.p1.offersToday = 0), evaluate();
+    },
+    'p1-copilot': () => {
+      answerCurrentOffer('accepted');
+      db.p1.dayQuestionOpen = false;
+      approveOpen((i) => /Draft page/.test(i.title));
+      advance(24); // two new applicants drafted at co-pilot, each asking to mark reviewed
+      if (db.p1.offer) answerOffer(db.p1.offer, 'snoozed');
+    },
+    'p1-keyring': () => {
+      db.p1.dayQuestionOpen = false;
+      approveOpen((i) => Array.isArray(i.body?.actions), 1); // blocked on access
+      db.p1.snoozed = {};
+      advance(24);
+      while (db.p1.offer && db.p1.offer.module !== 'keyring') answerOffer(db.p1.offer, 'snoozed'), (db.p1.offersToday = 0), evaluate();
+    },
+    'p1-keyring-on': () => {
+      answerCurrentOffer('accepted');
+      // An older grant that ran out, to show the states.
+      db.p1.grants.unshift({ id: randomUUID(), agent_id: db.worker.id, agent_name: db.worker.name, action: 'mark_reviewed', action_label: 'mark applicants reviewed', scope: 'Status only', expires_at: new Date(nowMs() - DAY_MS).toISOString(), revoked_at: null, expired_logged: true });
+      // Later promoted to Solo: one result in five comes back as a sample.
+      const tr = trustOf(applicantAgent().id, 'applicant_review');
+      tr.rung = 'solo';
+      tr.streak = 0;
+      tr.since_sample = 4;
+      log('trust.promoted', 'member', db.owner.name, { details: { type: 'applicant_review', from: 'copilot', to: 'solo' } });
+      feed(1);
+    },
+    'p1-day8': () => {
+      db.p1.dayQuestionOpen = false;
+      db.p1.snoozed = {};
+      advance(24);
+      while (db.p1.offer && db.p1.offer.module !== 'scoreboard') answerOffer(db.p1.offer, 'snoozed'), (db.p1.offersToday = 0), evaluate();
+      if (!db.p1.offer) { db.p1.offersToday = 0; evaluate(); }
+    },
+    'p1-boss': () => {
+      answerCurrentOffer('accepted');
+      startBoss();
+      db.p1.dayQuestionOpen = false;
+      advance(1);
+    },
+    'p1-report': () => {
+      if (interrupted) db.p1.bossMemberActs = 1;
+      advance(3.5);
+    },
+  };
+  for (let i = 0; i <= upto; i++) steps[P1_STEPS[i]]();
+  db.sync = false;
 }
 
 // ---------- SSE ----------
@@ -510,6 +1340,19 @@ async function readBody(req) {
   }
 }
 
+function resetFromQuery(q) {
+  reset({
+    start: q.get('start') || 'setup',
+    error: q.get('error') === '1',
+    cap: q.get('cap') === '1',
+    warning: q.get('warning') === '1',
+    simulate: q.get('simulate') !== '0',
+    phase0: q.get('phase0') === '1',
+    devClock: q.get('devclock') !== '0',
+  });
+  emit('mock.reset');
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -517,16 +1360,15 @@ const server = http.createServer(async (req, res) => {
   if (!QUIET && p !== '/api/stream') console.log(`${m} ${url.pathname}${url.search}${m !== 'GET' ? ` hdr=${req.headers['x-nightshift'] || '-'}` : ''}`);
 
   if (p.startsWith('/__mock/reset') && m === 'POST') {
-    const q = url.searchParams;
-    reset({
-      start: q.get('start') || 'setup',
-      error: q.get('error') === '1',
-      cap: q.get('cap') === '1',
-      warning: q.get('warning') === '1',
-      simulate: q.get('simulate') !== '0',
-    });
-    emit('mock.reset');
+    resetFromQuery(url.searchParams);
     return send(res, 200, { ok: true });
+  }
+  // Reset to a scenario and sign in, in one browser visit (proxied through vite as /api/__mock/go).
+  if ((p === '/__mock/go' || p === '/api/__mock/go') && m === 'GET') {
+    resetFromQuery(url.searchParams);
+    if (db.owner) newSession(res);
+    res.writeHead(302, { Location: url.searchParams.get('to') || '/' });
+    return res.end();
   }
 
   if (!p.startsWith('/api/')) return err(res, 404, 'not_found', 'Not found.');
@@ -592,14 +1434,29 @@ const server = http.createServer(async (req, res) => {
       answer(text);
       return send(res, 202, { ok: true });
     }
+    if (!flags.phase0 && db.p1.dayQuestionOpen) {
+      answerDaily(text);
+      return send(res, 202, { ok: true });
+    }
     if (!['brief_review', 'working', 'results'].includes(s)) return err(res, 409, 'wrong_stage', 'Not now.');
     ownerSays(text);
     db.chatPending = true;
     log('message.posted', 'member', db.owner.name);
     later(Math.min(DELAY, 1200), () => {
       db.chatPending = false;
-      const c = counts();
-      say(c.total ? `${c.needs_you + c.done} of ${c.total} drafted so far. Nothing goes out without you.` : 'Noted. Confirm the brief when it reads right to you.');
+      // Asking for a module unlocks it early (P1.4 unlockOnRequest), the way simulated chat does.
+      const asked = [['load map', 'load_map'], ['keyring', 'keyring'], ['scoreboard', 'scoreboard'], ['trust', 'trust_ladder'], ['specialist', 'roster']]
+        .find(([w]) => text.toLowerCase().includes(w));
+      if (asked && !flags.phase0 && db.p1.modules[asked[1]] !== 'unlocked') {
+        if (db.p1.offer?.module === asked[1]) db.p1.offer = null;
+        log('module.requested', 'member', db.owner.name, { details: { module: asked[1], via: 'chat' } });
+        if (asked[1] === 'load_map') seedLoadItems();
+        unlockModule(asked[1]);
+        say('Done. It is open now.');
+      } else {
+        const c = counts();
+        say(c.total ? `${c.needs_you + c.done} of ${c.total} drafted so far. Nothing goes out without you.` : 'Noted. Confirm the brief when it reads right to you.');
+      }
       log('message.posted', 'agent', db.chief.name);
     });
     return send(res, 202, { ok: true });
@@ -607,22 +1464,24 @@ const server = http.createServer(async (req, res) => {
 
   let mm;
   if ((mm = /^\/api\/briefs\/([^/]+)$/.exec(p))) {
-    if (!db.brief || db.brief.id !== mm[1]) return err(res, 404, 'not_found', 'No such brief.');
-    if (m === 'GET') return send(res, 200, { brief: db.brief });
+    const brief = db.briefs.find((b) => b.id === mm[1]);
+    if (!brief) return err(res, 404, 'not_found', 'No such brief.');
+    if (m === 'GET') return send(res, 200, { brief: briefShape(brief) });
     if (m === 'PATCH') {
-      if (db.brief.state !== 'draft') return err(res, 409, 'not_draft', 'Only a draft brief can change.');
+      if (brief.state !== 'draft') return err(res, 409, 'not_draft', 'Only a draft brief can change.');
       const allowed = ['goal', 'done_looks_like', 'limits', 'check_in', 'access_needed'];
       const keys = Object.keys(body);
       if (!keys.length || keys.some((k) => !allowed.includes(k) || typeof body[k] !== 'string')) return err(res, 400, 'bad_fields', 'Unknown or invalid fields.');
-      for (const k of keys) db.brief[k] = body[k];
+      for (const k of keys) brief[k] = body[k];
       log('brief.edited', 'member', db.owner.name, { details: { fields: keys } });
-      return send(res, 200, { brief: db.brief });
+      return send(res, 200, { brief: briefShape(brief) });
     }
   }
   if ((mm = /^\/api\/briefs\/([^/]+)\/confirm$/.exec(p)) && m === 'POST') {
-    if (!db.brief || db.brief.id !== mm[1]) return err(res, 404, 'not_found', 'No such brief.');
-    if (db.brief.state !== 'draft') return err(res, 409, 'not_draft', 'Already confirmed.');
-    const n = confirmBrief();
+    const brief = db.briefs.find((b) => b.id === mm[1]);
+    if (!brief) return err(res, 404, 'not_found', 'No such brief.');
+    if (brief.state !== 'draft') return err(res, 409, 'not_draft', 'Already confirmed.');
+    const n = confirmBrief(brief);
     return send(res, 200, { ok: true, tasks: n });
   }
 
@@ -634,19 +1493,96 @@ const server = http.createServer(async (req, res) => {
   if ((mm = /^\/api\/inbox\/([^/]+)$/.exec(p)) && m === 'GET') {
     const item = db.inbox.find((i) => i.id === mm[1]);
     if (!item) return err(res, 404, 'not_found', 'No such item.');
-    return send(res, 200, { item, task: db.tasks.find((t) => t.id === item.task_id) || null });
+    return send(res, 200, { item, task: taskShape(db.tasks.find((t) => t.id === item.task_id)) });
   }
   if ((mm = /^\/api\/inbox\/([^/]+)\/resolve$/.exec(p)) && m === 'POST') {
     const item = db.inbox.find((i) => i.id === mm[1]);
     if (!item) return err(res, 404, 'not_found', 'No such item.');
     if (item.state !== 'open') return err(res, 409, 'resolved', 'Already resolved.');
     const [status, out] = resolveItem(item, body);
+    if (status === 200) evaluate();
     return send(res, status, out);
   }
 
   if (p === '/api/events' && m === 'GET') {
     const limit = Math.min(Number(url.searchParams.get('limit') || 100), 500);
     return send(res, 200, { events: [...db.events].reverse().slice(0, limit) });
+  }
+
+  // ---------- Phase 1 ----------
+  if ((mm = /^\/api\/offers\/([^/]+)\/answer$/.exec(p)) && m === 'POST') {
+    const offer = db.p1.offer;
+    if (!offer || offer.id !== mm[1]) return err(res, 409, 'not_open', 'That offer is no longer open.');
+    const [status, out] = answerOffer(offer, body.answer, body.tweak);
+    return send(res, status, out);
+  }
+  if (p === '/api/boss/start' && m === 'POST') {
+    if (db.p1.boss?.state === 'running') return err(res, 409, 'running', 'An afternoon is already running.');
+    if (db.p1.modules.scoreboard !== 'unlocked' || db.p1.bossCleared) return err(res, 409, 'not_available', 'No offline afternoon is available.');
+    return send(res, 200, { boss: bossShape(startBoss()) });
+  }
+  if (p === '/api/boss/end' && m === 'POST') {
+    if (db.p1.boss?.state !== 'running') return err(res, 409, 'not_running', 'Nothing is running.');
+    return send(res, 200, { boss: bossShape(endBoss('ended_early')) });
+  }
+  if (p === '/api/score' && m === 'GET') return send(res, 200, score());
+  if (p === '/api/dev/clock') {
+    if (!flags.devClock) return err(res, 404, 'not_found', 'Not found.');
+    if (m === 'POST') {
+      const h = Number(body.hours);
+      if (!(h >= 0.25 && h <= 240)) return err(res, 400, 'bad_hours', 'Hours must be from 0.25 to 240.');
+      advance(h);
+    }
+    return send(res, 200, { now: now(), offset_ms: db.p1.offsetMs, day: dayKeyOf(db.p1.day) });
+  }
+  if (p === '/api/loadmap' && m === 'GET') {
+    if (db.p1.modules.load_map !== 'unlocked') return err(res, 403, 'locked', 'The Load Map is locked.');
+    return send(res, 200, { items: loadMapState().items });
+  }
+  if (p === '/api/loadmap/items' && m === 'POST') {
+    if (db.p1.modules.load_map !== 'unlocked') return err(res, 403, 'locked', 'The Load Map is locked.');
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > 200) return err(res, 400, 'bad_title', 'Write a title of 1 to 200 characters.');
+    return send(res, 200, { item: addLoadItem({ title, detail: typeof body.detail === 'string' ? body.detail : '' }) });
+  }
+  if ((mm = /^\/api\/loadmap\/items\/([^/]+)$/.exec(p)) && m === 'PATCH') {
+    const item = db.p1.loadItems.find((i) => i.id === mm[1]);
+    if (!item) return err(res, 404, 'not_found', 'No such item.');
+    if (body.bucket != null) {
+      if (!['keep', 'hand_off', 'undecided'].includes(body.bucket)) return err(res, 400, 'bad_bucket', 'Unknown bucket.');
+      const from = item.bucket;
+      item.bucket = body.bucket;
+      log('loadmap.item_moved', 'member', db.owner.name, { details: { from, to: body.bucket } });
+    }
+    if (typeof body.title === 'string' && body.title.trim()) item.title = body.title.trim();
+    if (typeof body.detail === 'string') item.detail = body.detail;
+    if (body.state === 'dropped') {
+      item.state = 'dropped';
+      log('loadmap.item_dropped', 'member', db.owner.name);
+    }
+    item.updated_at = now();
+    return send(res, 200, { item });
+  }
+  if ((mm = /^\/api\/loadmap\/items\/([^/]+)\/hand-off$/.exec(p)) && m === 'POST') {
+    const item = db.p1.loadItems.find((i) => i.id === mm[1]);
+    if (!item) return err(res, 404, 'not_found', 'No such item.');
+    if (item.bucket !== 'hand_off' || item.state !== 'open') return err(res, 409, 'not_hand_off', 'Only open items in Hand off can be handed off.');
+    if (['drafting', 'brief_review'].includes(s)) return err(res, 409, 'busy', `${db.chief.name} is on another brief. Confirm that one first.`);
+    return send(res, 200, { brief_id: handOff(item).id });
+  }
+  if (p === '/api/agents' && m === 'GET') return send(res, 200, { agents: agentsState() });
+  if (p === '/api/keyring' && m === 'GET') {
+    if (db.p1.modules.keyring !== 'unlocked') return err(res, 403, 'locked', 'The Keyring is locked.');
+    return send(res, 200, keyringState());
+  }
+  if ((mm = /^\/api\/keyring\/([^/]+)\/revoke$/.exec(p)) && m === 'POST') {
+    const g = db.p1.grants.find((x) => x.id === mm[1]);
+    if (!g) return err(res, 404, 'not_found', 'No such grant.');
+    if (!g.revoked_at) {
+      g.revoked_at = now();
+      log('grant.revoked', 'member', db.owner.name, { details: { grant_id: g.id, action: g.action } });
+    }
+    return send(res, 200, { ok: true });
   }
 
   return err(res, 404, 'not_found', 'Not found.');
