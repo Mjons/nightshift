@@ -300,7 +300,7 @@ export async function maybeCompleteBrief(companyId, briefId, outer) {
       const { chief } = await getAgents(companyId, client);
       // The Phase 0 line promises nothing left the machine; say it only when that is true.
       const body = c.shipped === 0 && c.acted === 0
-        ? `All ${c.drafts} drafts are in Needs You. Nothing was sent to anyone.`
+        ? (c.drafts === 1 ? 'The draft is in Needs You. Nothing was sent to anyone.' : `All ${c.drafts} drafts are in Needs You. Nothing was sent to anyone.`)
         : `All ${c.drafts} done: ${c.drafts - c.shipped} in Needs You, ${c.shipped} shipped.`;
       await postMessage(client, { companyId, authorType: 'agent', authorId: chief.id, body });
     }

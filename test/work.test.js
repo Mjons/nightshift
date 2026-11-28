@@ -606,7 +606,7 @@ test('workState: day question, Load Map, every worker with rungs', async () => {
   assert.deepEqual(names.sort(), ['Drafter', 'Mira', 'Rae']);
   assert.ok(!names.includes('Nova'), 'Chief is not a worker');
   const rae = s.agents.find((a) => a.name === 'Rae');
-  assert.deepEqual(Object.keys(rae).sort(), ['id', 'name', 'rungs', 'specialist', 'status', 'type']);
+  assert.deepEqual(Object.keys(rae).sort(), ['id', 'name', 'rungs', 'specialist', 'status', 'tasks_done', 'type']);
   assert.equal(rae.specialist, true);
   assert.deepEqual(rae.type, { key: 'applicant_review', label: 'Applicant review' });
   assert.deepEqual(rae.rungs, [{ type_key: 'applicant_review', type_label: 'Applicant review', rung: 'shadow', streak: 0 }]);

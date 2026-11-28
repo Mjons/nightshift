@@ -32,7 +32,8 @@ export function durationLabel(ms) {
   const h = Math.floor(min / 60);
   const m = min % 60;
   if (h < 48) return m ? `${h} h ${m} min` : `${h} h`;
-  const d = Math.floor(h / 24);
+  // Round, so a fresh 7-day grant reads "7 days", not "6 days".
+  const d = Math.round(h / 24);
   return `${d} days`;
 }
 

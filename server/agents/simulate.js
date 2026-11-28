@@ -111,6 +111,21 @@ export function draftPage(a) {
 }
 
 export function draftBrief(input = {}) {
+  // A brief for a Load Map item is about that item, not applicant review.
+  const item = input.item && typeof input.item === 'object' ? input.item : null;
+  if (item && item.title) {
+    const t = String(item.title).replace(/\s+/g, ' ').trim().slice(0, 150);
+    const worker = String(input.worker_name || 'the Drafter').slice(0, 40);
+    return {
+      say: `${TAG}Here is the brief for "${t}". ${worker} drafts it.`,
+      matched_answer: true,
+      goal: `A first draft of: ${t}.`,
+      done_looks_like: `One draft in Needs You that you can use or edit.`,
+      limits: 'Draft only. Nothing is sent to anyone. Mark anything unverified.',
+      check_in: 'The draft lands in Needs You when it is done.',
+      access_needed: 'The High Signal project folder (read only), web search.',
+    };
+  }
   const answer = typeof input.answer === 'string' ? input.answer : '';
   const matched = /applica|applicant|candidate|vet(ting)?\b|screen|intake|sign-?ups?|new members?|membership/i.test(answer);
   const said = answer.trim().replace(/\s+/g, ' ').slice(0, 160);

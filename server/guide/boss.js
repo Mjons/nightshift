@@ -124,13 +124,14 @@ export async function bossReport(client, { companyId, from, to }) {
       'select id, subject_label from task where company_id = $1 and id = any($2)', [companyId, missing]);
     for (const r of rows) stalled.get(r.id).label = r.subject_label || '';
   }
-  let waited = [];
-  if (opened.length) {
-    const { rows } = await client.query(
-      `select id, title from needs_you where company_id = $1 and id = any($2) and state = 'open' order by created_at`,
-      [companyId, opened]);
-    waited = rows.map((r) => ({ needs_you_id: r.id, title: r.title }));
-  }
+  // Everything still waiting on the owner when the afternoon ends, including items that were
+  // already open when they left: that is the honest answer to "what waited for you".
+  const { rows: waitingRows } = await client.query(
+    `select id, title from needs_you
+      where company_id = $1 and state = 'open' and created_at <= $2 order by created_at`,
+    [companyId, to]);
+  const waited = waitingRows.map((r) => ({ needs_you_id: r.id, title: r.title }));
+  void opened;
   return {
     report: {
       shipped: [...shipped.values()],

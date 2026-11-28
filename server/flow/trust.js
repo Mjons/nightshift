@@ -3,6 +3,7 @@
 // or sent-back result). Each change resets the streak and the Solo sample counter, and is logged.
 import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
+import { postMessage } from './company.js';
 import { now } from '../clock.js';
 import { HttpError, conflict } from '../routes/http.js';
 import { RUNGS } from './actions.js';
@@ -22,7 +23,7 @@ export function sampleEvery() {
 
 async function lockTrust(client, companyId, agentId, taskTypeId) {
   const { rows } = await client.query(
-    `select tr.*, tt.key as type_key from trust tr join task_type tt on tt.id = tr.task_type_id
+    `select tr.*, tt.key as type_key, tt.label as type_label from trust tr join task_type tt on tt.id = tr.task_type_id
       where tr.company_id = $1 and tr.agent_id = $2 and tr.task_type_id = $3 for update of tr`,
     [companyId, agentId, taskTypeId]);
   return rows[0] || null;
@@ -77,6 +78,19 @@ export async function demote(client, { companyId, agentId, taskTypeId, reason })
       company_id: companyId, actor_type: 'system', kind: 'trust.demoted', subject_type: 'agent', subject_id: agentId,
       details: { type: row.type_key, from: row.rung, to, reason },
     }, client);
+    // Say why in the thread: a rung that just drops with no word reads like a bug.
+    const { rows: [names] } = await client.query(
+      `select a.name as agent, c.id as chief_id, c.name as chief
+         from agent a join agent c on c.company_id = a.company_id and c.kind = 'chief'
+        where a.id = $1`, [agentId]);
+    if (names?.chief_id) {
+      const why = reason === 'sent_back' ? 'you sent one back' : 'you edited one';
+      const label = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
+      await postMessage(client, {
+        companyId, authorType: 'agent', authorId: names.chief_id, kind: 'notice',
+        body: `${names.agent} is back to ${label[to]} on ${String(row.type_label || row.type_key).toLowerCase()} because ${why}. Five clean ones in a row earn it back.`,
+      });
+    }
   }
   return { from: row.rung, to };
 }

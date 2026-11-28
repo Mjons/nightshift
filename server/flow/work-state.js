@@ -9,7 +9,8 @@ import { loadMapCounts } from './chat.js';
 export async function listAgents(companyId) {
   const [{ rows: agents }, { rows: trust }] = await Promise.all([
     query(
-      `select a.id, a.name, a.specialist, a.status, t.key as type_key, t.label as type_label
+      `select a.id, a.name, a.specialist, a.status, t.key as type_key, t.label as type_label,
+              (select count(*)::int from task k where k.owner_agent_id = a.id and k.result is not null) as tasks_done
          from agent a left join task_type t on t.id = a.task_type_id
         where a.company_id = $1 and a.kind = 'worker'
         order by a.created_at, a.id`, [companyId]),
@@ -25,6 +26,8 @@ export async function listAgents(companyId) {
     specialist: a.specialist === true,
     type: a.type_key ? { key: a.type_key, label: a.type_label } : null,
     status: a.status,
+    // Results produced so far, so the map can show an agent once it has done any work.
+    tasks_done: a.tasks_done,
     rungs: trust.filter((r) => r.agent_id === a.id)
       .map(({ type_key, type_label, rung, streak }) => ({ type_key, type_label, rung, streak })),
   }));
