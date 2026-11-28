@@ -544,3 +544,40 @@ State `company` gains: `description`, `template`, `web_search`, `folder` (the re
 | Server | `c1/server` | everything under `server/` except migrations, `server/clock.js`, `server/events/log.js`; plus `test/company*.test.js` and changes to existing tests only where a fixture must name a template explicitly (never weaken an assertion) |
 | Client | `c1/client` | `client/*` |
 | Lead | `main` | migrations, config, `workspace/`, docs, scripts |
+
+---
+
+# Claude connection contracts (Phase 1.2)
+
+Why: the Claude login lives in Claude Code on the laptop and was invisible in the app; the owner only found out when a run failed, and test mode was a line in `.env`.
+
+## K.0 In place (lead)
+- Migration `005_claude_connect.sql`: `company.test_mode` (bool), table `claude_status` (one row per company: `state` connected|not_signed_in|blocked|unknown|error, `email`, `plan`, `source`, `depth` light|full, `message`, `checked_at`).
+
+## K.1 Test mode
+- Effective test mode = `NIGHTSHIFT_SIMULATE=1` in the environment (then it is **locked on**, the app says "set in .env") OR `company.test_mode`.
+- `simulateMode(company)` everywhere decides from that. Jobs carry `simulate: bool`; the worker process uses `job.simulate` (and falls back to the env var only when the field is missing, for old callers and tests).
+- `POST /api/claude/test-mode { on: bool }` (owner, CSRF): 409 `locked` when the env var forces it. Logs `settings.test_mode { on }`.
+
+## K.2 Connection checks
+- **Light check** (free, no model call): start an SDK `query` exactly like a real run (same env filtering: no API keys unless `auth.mode` is `api_key`; `settingSources: []`, `tools: []`, `persistSession: false`, cwd = os tmpdir), read the `system/init` message (`apiKeySource`) and `query.accountInfo()` (`email`, `subscriptionType`, `apiKeySource`), then abort before any model request. Runs in a forked child like any agent run (reuse the runner with a new purpose `claude_check` and `depth`), timeout 30 s.
+- **Full check** (tiny cost): the doctor's call: model `claude-haiku-5-5`, `maxTurns: 1`, prompt "Reply with the single word: ready", plus accountInfo. Reports the cost.
+- Mapping: an API-key style source (anything but `oauth`/`none`) and `auth.mode` not `api_key` -> `blocked` (abort at init, nothing billed); full check answered with source `oauth` -> `connected`; light check with source `oauth` and an email -> `connected`; no email, `none`, or auth errors -> `not_signed_in`; timeouts and anything else -> `error` with a plain message. Never store or log tokens; email and plan name only.
+- When: a light check on server start (background, skipped in test mode), `POST /api/claude/check { depth: 'light'|'full' }` (owner; 409 `busy` if one is running), and after `POST /api/claude/connect`. Each check upserts `claude_status` and logs `claude.checked { state, depth, source, cost_usd? }`.
+- Agents do not start while the latest status is `not_signed_in` or `blocked` and test mode is off: `runAgent` returns a failed result with code `auth` (or `api_key_refused`) **without spawning**, so the queue stops and asks exactly as before. `unknown` and `error` do not block (the run itself will tell).
+
+## K.3 Connect
+- `POST /api/claude/connect` (owner, CSRF): finds Claude Code bundled with the SDK (`node_modules/@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude` or `claude.exe`; else `claude` on PATH). On Windows it opens a new console window running it (fixed command, no user input in it: `cmd.exe /c start "Claude sign-in" "<path>"`, `detached`, `windowsHide: false`, `stdio: 'ignore'`), and returns `{ opened: true, command, steps }`. Elsewhere it returns `{ opened: false, command, steps }`. `steps` = plain instructions: type /login, choose your Claude account (not Anthropic Console), finish in the browser, type /exit, then press Check again. The command string shown is the quoted path. Logs `claude.connect_opened { opened }`.
+- Nightshift never handles the password or the OAuth token.
+
+## K.4 State and client
+- State gains `claude: { state: 'connected'|'not_signed_in'|'blocked'|'unknown'|'error'|'test_mode'|'checking', email, plan, source, checked_at, message, depth, test_mode, test_mode_locked }` (`state` is `test_mode` whenever test mode is on; `checking` while a check runs). Present for signed-in owners at every stage after setup.
+- Header chip, always visible after setup: "Claude: connected" (green dot, email on hover/title), "Claude: not connected" (coral), "Claude: test mode" (amber outline), "Claude: blocked" (coral), "Claude: checking". The Phase 0/1 SIMULATED banner stays as is when test mode is on.
+- Clicking the chip opens the Claude panel: status line in plain words (account email and plan when connected); primary button by state: not connected -> "Connect" (calls connect, then shows `steps` and the copyable `command`, and a "Check again" button); connected -> "Check connection" (full check, shows "answered, about $0.0004 of plan credit"); blocked -> explanation that an API key was found and not used, with the fix; test mode switch ("Test mode: fake runs, no Claude"), disabled with "set in .env" when locked.
+- When the state is `not_signed_in` or `blocked` and test mode is off, the panel opens once by itself after setup or login.
+
+## K.5 Ownership
+| Worker | Branch | Files |
+| --- | --- | --- |
+| Server | `k/server` | `server/*` (not migrations, clock, log), `scripts/doctor.js` if it can share the check, new `test/claude*.test.js`, existing tests only to add `simulate` where a fixture needs it |
+| Client | `k/client` | `client/*` |
