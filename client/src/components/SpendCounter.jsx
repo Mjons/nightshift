@@ -27,7 +27,7 @@ export default function SpendCounter({ spend, companies }) {
       </span>
       {several && (
         <span className={`spend-total ${totalTone}`}>
-          <span className="spend-label">All</span>
+          <span className="spend-label">All companies</span>
           <span className="spend-total-num">{usd(total)} / {usd(totalCap)}</span>
         </span>
       )}

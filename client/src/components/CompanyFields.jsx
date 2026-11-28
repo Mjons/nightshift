@@ -9,7 +9,7 @@ export const TEMPLATES = [
 ];
 
 // Holds the fields and says what the server will get. `highsignalTaken` keeps the sample off.
-export function useCompanyForm({ highsignalTaken = false } = {}) {
+export function useCompanyForm({ highsignalTaken = false, highsignalArchived = false } = {}) {
   const [companyName, setCompanyName] = useState('');
   const [description, setDescription] = useState('');
   const [template, setTemplate] = useState('blank');
@@ -56,7 +56,7 @@ export function useCompanyForm({ highsignalTaken = false } = {}) {
     redLines, setRedLines,
     webSearch, setWebSearch,
     folderError, setFolderError, folderRef,
-    sample, lines, linesProblem, kidsAdded, valid, highsignalTaken,
+    sample, lines, linesProblem, kidsAdded, valid, highsignalTaken, highsignalArchived,
     payload, takeError,
   };
 }
@@ -115,7 +115,9 @@ export function CompanyBasics({ form, legend = 'Your company', idPrefix = '', au
         </div>
         {f.highsignalTaken && (
           <span id={tplNote} className="field-hint">
-            You already have the High Signal sample. There is only one, because it reads the one sample database.
+            {f.highsignalArchived
+              ? 'Your High Signal sample is archived. Restore it from Manage companies; there is only one, because it reads the one sample database.'
+              : 'You already have the High Signal sample. There is only one, because it reads the one sample database.'}
           </span>
         )}
         {f.sample && (

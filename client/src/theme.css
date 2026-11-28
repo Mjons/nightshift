@@ -159,6 +159,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .pm {
   position: absolute;
   top: calc(100% + 10px);
+  /* Many companies: the menu scrolls instead of pushing Sign out off screen. */
+  max-height: calc(100vh - 70px);
+  overflow-y: auto;
   right: 0;
   z-index: 30;
   width: 280px;

@@ -9,7 +9,7 @@ import { CompanyAccess, CompanyBasics, useCompanyForm } from './CompanyFields.js
 const PLAIN = {
   last_company: "This is your only active company, so it can't be archived. Make or restore another one first.",
   highsignal_exists: 'You already have the High Signal sample. There is only one, because it reads the one sample database.',
-  too_many: 'You have as many active companies as Nightshift allows. Archive one first.',
+  too_many: 'You have as many active companies as Nightshift allows. Archive one in Manage companies first.',
   archived: 'That company is archived. Restore it first.',
   not_found: 'That company is not there any more.',
 };
@@ -360,8 +360,8 @@ function NewCompanyModal({ onClose, onCreated, returnFocusRef }) {
   useEffect(() => loadList(), [loadList]);
 
   // Archived ones count too: they would share the one sample database (M.2).
-  const taken = (companies || []).some((c) => c.template === 'highsignal');
-  const form = useCompanyForm({ highsignalTaken: taken });
+  const hs = (companies || []).find((c) => c.template === 'highsignal');
+  const form = useCompanyForm({ highsignalTaken: Boolean(hs), highsignalArchived: Boolean(hs?.archived) });
   const ready = form.valid && !busy;
 
   async function submit(e) {

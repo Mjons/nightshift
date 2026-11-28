@@ -160,12 +160,12 @@ export async function createCompany({ session, setup }) {
     const { rows: [account] } = await client.query('select * from owner_account where id = $1', [session.account_id]);
     if (!account) throw new HttpError(401, 'unauthorized', 'Please log in.');
     if ((await activeCount(client, account.id)) >= maxActive()) {
-      throw conflict('too_many', `You can have at most ${maxActive()} active companies. Archive one first.`);
+      throw conflict('too_many', `You can have at most ${maxActive()} active companies. Archive one in Manage companies first.`);
     }
     if (setup.template === 'highsignal') {
       const { rows } = await client.query(`select 1 from company where template = 'highsignal' limit 1`);
       if (rows.length) {
-        throw conflict('highsignal_exists', 'There is already a High Signal sample company. It shares the one sample database, so there can be only one.');
+        throw conflict('highsignal_exists', 'There is already a High Signal sample company (restore it from Manage companies if it is archived). It shares the one sample database, so there can be only one.');
       }
     }
     const { rows: [current] } = await client.query('select * from company where id = $1', [session.company_id]);

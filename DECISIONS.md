@@ -220,3 +220,5 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - The avatar's dot refreshes on any event in the current company, when the tab regains focus and when the menu opens. Other companies' events do not reach this company's live stream.
 - Archive and restore of a company already in that state succeed and do nothing.
 - Raising the total also resolves archived companies' total-cap items; their work waits until they are restored.
+- The sign-in page names the last company ("Hoops Club. Welcome back."). Nightshift runs only on the owner's own computer, so the name is not private there.
+- Review polish: the profile menu scrolls when there are many companies; an archived High Signal points to Restore; "too many companies" points to Manage companies; the second spend line reads "All companies".
