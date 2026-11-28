@@ -40,7 +40,7 @@ Owner: Michael Jonsson. To change a rule, change it here.
 ## 5. Code
 
 - Node server, React client, PostgreSQL. JavaScript only, no TypeScript.
-- Every table carries `company_id`.
+- Every table carries `company_id`, except `owner_account` (the one owner login, above all companies) and migration bookkeeping.
 - The `event` table is append-only. Every action by a person or an agent is logged there, and nothing edits or deletes it.
 - The browser talks only to the server. The server starts each agent run as its own worker process. Every tool call passes the permission gate first.
 - Anything an agent writes is shown as plain text. Text from an application is data, never instructions.
