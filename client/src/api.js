@@ -56,6 +56,21 @@ export const api = {
   inboxItem: (id) => request('GET', `/api/inbox/${encodeURIComponent(id)}`),
   resolve: (id, payload) => request('POST', `/api/inbox/${encodeURIComponent(id)}/resolve`, payload),
   events: (limit = 100) => request('GET', `/api/events?limit=${limit}`),
+
+  // Phase 1 (CONTRACTS.md P1.8)
+  answerOffer: (id, answer, tweak) =>
+    request('POST', `/api/offers/${encodeURIComponent(id)}/answer`, tweak ? { answer, tweak } : { answer }),
+  bossStart: () => request('POST', '/api/boss/start'),
+  bossEnd: () => request('POST', '/api/boss/end'),
+  score: () => request('GET', '/api/score'),
+  devClock: (hours) => request('POST', '/api/dev/clock', { hours }),
+  loadMap: () => request('GET', '/api/loadmap'),
+  addLoadItem: (title, detail) => request('POST', '/api/loadmap/items', detail ? { title, detail } : { title }),
+  patchLoadItem: (id, fields) => request('PATCH', `/api/loadmap/items/${encodeURIComponent(id)}`, fields),
+  handOffLoadItem: (id) => request('POST', `/api/loadmap/items/${encodeURIComponent(id)}/hand-off`),
+  agents: () => request('GET', '/api/agents'),
+  keyring: () => request('GET', '/api/keyring'),
+  revokeGrant: (id) => request('POST', `/api/keyring/${encodeURIComponent(id)}/revoke`),
 };
 
 // Subscribes to /api/stream. Calls onChange(kinds) on every `change` event.
