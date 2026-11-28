@@ -1,4 +1,6 @@
-// The task queue: one applicant run at a time per company, oldest task first.
+// The task queue: one run at a time per company, oldest task first. Each task runs at its agent's
+// rung for that task type: Shadow and Co-pilot results wait in Needs You, Solo ships all but a
+// sample, Silent ships everything. Actions an agent asks for are stored and run by the server.
 // A failed run fails only its task and the queue moves on. Two things stop the queue instead:
 // a spend cap (the next task would be refused too) and a wall every task would hit the same way:
 // no sign-in, an API key where the plan login should be, or the plan's usage limit. Those tasks
@@ -9,8 +11,12 @@ import { env, resolveFromRoot } from '../env.js';
 import { logEvent } from '../events/log.js';
 import { getCompanyById, getAgents, openNeedsYou, postMessage } from './company.js';
 import { runAgent, plainError, STOP_AND_ASK } from './runs.js';
-import { validateApplicantPage } from './shapes.js';
+import { validateApplicantPage, validateGeneralDraft } from './shapes.js';
 import { track } from './background.js';
+import { RUNGS, actionLabel, performAction, recordRequestedActions } from './actions.js';
+import { takeSoloSample } from './trust.js';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const active = new Map(); // companyId -> { promise, again }
 
@@ -54,11 +60,72 @@ async function drain(companyId) {
   }
 }
 
+const RUN_RUNGS = new Set(RUNGS);
+
+/** What a task's type needs: purpose, validator, input and labels. */
+async function taskPlan(task, brief, agent, typeRow) {
+  const briefFields = {
+    goal: brief.goal, done_looks_like: brief.done_looks_like, limits: brief.limits,
+    check_in: brief.check_in, access_needed: brief.access_needed,
+  };
+  const lessons = Array.isArray(agent.lessons) ? agent.lessons.filter((x) => typeof x === 'string').slice(-10) : [];
+  const sampleDir = resolveFromRoot(env('SAMPLE_PROJECT_DIR'));
+  const label = task.subject_label || task.subject_ref;
+
+  if (typeRow.key === 'applicant_review') {
+    const ar = config.applicant_review || {};
+    return {
+      purpose: 'applicant_review',
+      maxTurns: ar.max_turns,
+      validate: (s) => validateApplicantPage(s, { expectedApplicantId: task.subject_ref }),
+      input: {
+        applicant_id: task.subject_ref,
+        applicant_label: task.subject_label,
+        brief: briefFields,
+        worker_name: agent.name || '',
+        lessons,
+        sample_dir: sampleDir,
+        web_search: ar.web_search === true,
+        max_web_searches: Number(ar.max_web_searches) || 0,
+      },
+      reviewTitle: `Draft page: ${label}`,
+      failTitle: `Could not draft a page for ${label}`,
+      reviewBody: { applicant_id: task.subject_ref },
+    };
+  }
+
+  // Any other type is a general draft about the Load Map item the task points at.
+  const gd = config.general_draft || {};
+  let item = null;
+  if (UUID.test(String(task.subject_ref || ''))) {
+    ({ rows: [item] } = await query(
+      'select id, title, detail from load_item where id = $1 and company_id = $2', [task.subject_ref, task.company_id]));
+  }
+  const title = item?.title || task.subject_label || 'Untitled';
+  return {
+    purpose: 'general_draft',
+    maxTurns: gd.max_turns,
+    validate: validateGeneralDraft,
+    input: {
+      item: { title, detail: item?.detail || '' },
+      brief: briefFields,
+      worker_name: agent.name || '',
+      lessons,
+      sample_dir: sampleDir,
+      web_search: gd.web_search === true,
+      max_web_searches: Number(gd.max_web_searches) || 0,
+    },
+    reviewTitle: `Draft: ${title}`,
+    failTitle: `Could not finish the draft: ${title}`,
+    reviewBody: { load_item_id: item?.id || null },
+  };
+}
+
 async function runTask(company, queued) {
-  const { worker } = await getAgents(company.id);
   const task = await tx(async (client) => {
     const { rows } = await client.query(
-      `update task set state = 'running', started_at = now()
+      `update task set state = 'running', started_at = now(),
+              block_reason = case when block_reason = 'spend_cap' then null else block_reason end
         where id = $1 and state = 'queued' returning *`, [queued.id]);
     if (!rows[0]) return null;
     await logEvent({
@@ -69,35 +136,26 @@ async function runTask(company, queued) {
   });
   if (!task) return 'continue'; // someone else claimed it
 
-  const [{ rows: briefRows }, { rows: trustRows }] = await Promise.all([
+  const [{ rows: [brief] }, { rows: [trustRow] }, { rows: [agent] }, { rows: [typeRow] }] = await Promise.all([
     query('select * from brief where id = $1', [task.brief_id]),
     query('select rung from trust where agent_id = $1 and task_type_id = $2', [task.owner_agent_id, task.task_type_id]),
+    query('select * from agent where id = $1', [task.owner_agent_id]),
+    query('select * from task_type where id = $1', [task.task_type_id]),
   ]);
-  const brief = briefRows[0];
-  const agent = worker && worker.id === task.owner_agent_id
-    ? worker
-    : (await query('select * from agent where id = $1', [task.owner_agent_id])).rows[0];
-  const ar = config.applicant_review || {};
+  // No trust record, or a rung this code does not know: run at the bottom rung.
+  const rung = RUN_RUNGS.has(trustRow?.rung) ? trustRow.rung : 'shadow';
+  await query('update task set rung = $2 where id = $1', [task.id, rung]);
+  const plan = await taskPlan(task, brief, agent, typeRow);
 
   const r = await runAgent({
     company, agent,
-    purpose: 'applicant_review',
-    rung: trustRows[0]?.rung || 'shadow',
-    input: {
-      applicant_id: task.subject_ref,
-      applicant_label: task.subject_label,
-      brief: {
-        goal: brief.goal, done_looks_like: brief.done_looks_like, limits: brief.limits,
-        check_in: brief.check_in, access_needed: brief.access_needed,
-      },
-      sample_dir: resolveFromRoot(env('SAMPLE_PROJECT_DIR')),
-      web_search: ar.web_search === true,
-      max_web_searches: Number(ar.max_web_searches) || 0,
-    },
+    purpose: plan.purpose,
+    rung,
+    input: plan.input,
     subject: { type: 'task', id: task.id },
     taskId: task.id,
-    maxTurns: ar.max_turns,
-    validate: (s) => validateApplicantPage(s, { expectedApplicantId: task.subject_ref }),
+    maxTurns: plan.maxTurns,
+    validate: plan.validate,
   });
 
   if (r.status === 'blocked') return 'stop'; // recordCapHit already parked the task as blocked
@@ -139,7 +197,7 @@ async function runTask(company, queued) {
       }, client);
       await openNeedsYou(client, {
         companyId: company.id, kind: 'agent_error', taskId: task.id, agentId: agent.id,
-        title: `Could not draft a page for ${task.subject_label || task.subject_ref}`,
+        title: plan.failTitle,
         body: { code: r.error.code, message: plainError(r.error), error: r.error, task_id: task.id },
       });
       await maybeCompleteBrief(company.id, task.brief_id, client);
@@ -148,24 +206,66 @@ async function runTask(company, queued) {
   }
 
   await tx(async (client) => {
+    const simulated = r.result.simulated === true;
+    const ids = { companyId: company.id, agentId: agent.id, taskTypeId: task.task_type_id };
+    // Solo reviews one result in N; Silent never; Shadow and Co-pilot always.
+    let review = true;
+    let sampled = null;
+    if (rung === 'solo') {
+      sampled = await takeSoloSample(client, ids);
+      review = sampled;
+    } else if (rung === 'silent') {
+      review = false;
+    }
+
     await client.query(
-      `update task set state = 'needs_you', result = $2, result_state = 'draft', error = null,
-              simulated = $3, finished_at = now()
+      `update task set state = $2, result = $3, result_state = $4, error = null, simulated = $5, sampled = $6,
+              finished_at = now(), reviewed_at = null
         where id = $1`,
-      [task.id, JSON.stringify(r.value), r.result.simulated === true]);
+      [task.id, review ? 'needs_you' : 'done', JSON.stringify(r.value), review ? 'draft' : 'shipped', simulated, sampled]);
     await logEvent({
       company_id: company.id, actor_type: 'agent', actor_id: agent.id,
       kind: 'task.finished', subject_type: 'task', subject_id: task.id, details: {},
     }, client);
-    const item = await openNeedsYou(client, {
-      companyId: company.id, kind: 'draft_review', taskId: task.id, agentId: agent.id,
-      title: `Draft page: ${task.subject_label || task.subject_ref}`,
-      body: { applicant_id: task.subject_ref, brief_id: task.brief_id, simulated: r.result.simulated === true },
+
+    const finished = { ...task, rung, sampled };
+    const waiting = await recordRequestedActions(client, {
+      company, task: finished, typeKey: typeRow.key, agentId: agent.id, rung, runId: r.run_id,
+      actions: Array.isArray(r.result.actions) ? r.result.actions : [],
     });
-    await logEvent({
-      company_id: company.id, actor_type: 'agent', actor_id: agent.id,
-      kind: 'draft.delivered', subject_type: 'task', subject_id: task.id, details: { needs_you_id: item.id },
-    }, client);
+
+    if (review) {
+      if (sampled) {
+        await logEvent({
+          company_id: company.id, actor_type: 'system', kind: 'result.sampled',
+          subject_type: 'task', subject_id: task.id, details: { agent_id: agent.id, type: typeRow.key },
+        }, client);
+      }
+      const body = { ...plan.reviewBody, brief_id: task.brief_id, type: typeRow.key, rung, simulated };
+      if (sampled) body.sampled = true;
+      if (waiting.length) {
+        body.pending_action_ids = waiting.map((pa) => pa.id);
+        body.actions = waiting.map((pa) => ({ id: pa.id, action: pa.action, label: actionLabel(pa.action) }));
+      }
+      const item = await openNeedsYou(client, {
+        companyId: company.id, kind: 'draft_review', taskId: task.id, agentId: agent.id,
+        title: plan.reviewTitle, body,
+      });
+      if (waiting.length) {
+        await client.query('update pending_action set needs_you_id = $2 where id = any($1)', [waiting.map((pa) => pa.id), item.id]);
+      }
+      await logEvent({
+        company_id: company.id, actor_type: 'agent', actor_id: agent.id,
+        kind: 'draft.delivered', subject_type: 'task', subject_id: task.id, details: { needs_you_id: item.id },
+      }, client);
+    } else {
+      await logEvent({
+        company_id: company.id, actor_type: 'system', kind: 'result.shipped',
+        subject_type: 'task', subject_id: task.id, details: { agent_id: agent.id, type: typeRow.key, rung },
+      }, client);
+      // Shipped: the rung itself is the approval, so actions run now (or block without a grant).
+      for (const pa of waiting) await performAction(client, { company, pendingActionId: pa.id });
+    }
     await maybeCompleteBrief(company.id, task.brief_id, client);
   });
   return 'continue';
@@ -185,7 +285,10 @@ export async function maybeCompleteBrief(companyId, briefId, outer) {
     const { rows: [c] } = await client.query(
       `select count(*)::int as total,
               count(*) filter (where state in ('queued', 'running', 'blocked'))::int as open,
-              count(*) filter (where result is not null)::int as drafts
+              count(*) filter (where result is not null)::int as drafts,
+              count(*) filter (where result_state = 'shipped')::int as shipped,
+              (select count(*)::int from pending_action pa join task t2 on t2.id = pa.task_id
+                where t2.brief_id = $1 and pa.state = 'done') as acted
          from task where brief_id = $1`, [briefId]);
     if (c.open > 0) return;
     await client.query(`update brief set state = 'completed', completed_at = now(), updated_at = now() where id = $1`, [briefId]);
@@ -195,10 +298,11 @@ export async function maybeCompleteBrief(companyId, briefId, outer) {
     }, client);
     if (c.total > 0) {
       const { chief } = await getAgents(companyId, client);
-      await postMessage(client, {
-        companyId, authorType: 'agent', authorId: chief.id,
-        body: `All ${c.drafts} drafts are in Needs You. Nothing was sent to anyone.`,
-      });
+      // The Phase 0 line promises nothing left the machine; say it only when that is true.
+      const body = c.shipped === 0 && c.acted === 0
+        ? `All ${c.drafts} drafts are in Needs You. Nothing was sent to anyone.`
+        : `All ${c.drafts} done: ${c.drafts - c.shipped} in Needs You, ${c.shipped} shipped.`;
+      await postMessage(client, { companyId, authorType: 'agent', authorId: chief.id, body });
     }
   });
 }
