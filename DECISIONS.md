@@ -219,3 +219,4 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 ### 43. Smaller choices
 - The avatar's dot refreshes on any event in the current company, when the tab regains focus and when the menu opens. Other companies' events do not reach this company's live stream.
 - Archive and restore of a company already in that state succeed and do nothing.
+- Raising the total also resolves archived companies' total-cap items; their work waits until they are restored.
