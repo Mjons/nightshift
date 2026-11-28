@@ -7,3 +7,5 @@ client/dist/
 .DS_Store
 *.bundle
 .devclock.json
+workspace/*
+!workspace/README.md

@@ -491,3 +491,56 @@ Each worker works in its **own git worktree and branch**. Never edit another wor
 | Lead | `main` | everything else, including `server/clock.js`, `server/events/log.js`, migrations, config, `effects.js`, `phase1-state.js`, `state.js`, `app.js`, `index.js`, `company.js`, scripts, `CONTRACTS.md`, `DECISIONS.md`, `AGENTS.md` |
 
 Cross-worker calls go only through the exports named here. A worker that needs another worker's export before it exists tests against a fake (`setRunner` style injection, or a stubbed import) and says so in its report.
+
+---
+
+# Company setup contracts (Phase 1.1)
+
+Why: Nightshift had High Signal built in, so an owner setting it up for a different business (a kids' basketball club) got everything bent back into applicant review. Now setup names the company, and High Signal is an optional template.
+
+## C.0 Already in place (lead)
+
+- Migration `004_company_setup.sql`: `company.description`, `company.template` (`blank` | `highsignal`, default `blank`), `company.workspace_dir` (absolute path or null), `company.web_search` (default false), `company.setup_done`; `agent.retired`. Installs that already have an owner become `highsignal`, `web_search = true`, `setup_done = true`.
+- `config.company_defaults`: `red_lines` (three generic lines), `workspace_dir` (`./workspace`, relative to the project root), `web_search: false`. `config.templates`: `blank` and `highsignal` with their `day_one_task` key.
+- `workspace/README.md`: the default folder agents read for a blank company. Everything else in `workspace/` is git-ignored.
+
+## C.1 Setup API
+
+`POST /api/setup` body: `{ name, password, company? }`, `company = { name (1 to 60), description (0 to 280), template: 'blank'|'highsignal', workspace_dir? (string or empty), red_lines? (string[], each 1 to 200, at most 10), web_search? (bool) }`.
+- **`company` omitted** (Phase 0 and Phase 1 tests, old clients): behave exactly as before, as the `highsignal` template with `web_search = true`. Every existing test must keep passing unchanged.
+- `blank`: update the seeded company row (`name`, `description`, `template`, `red_lines` = given lines or `company_defaults.red_lines`, `workspace_dir`, `web_search` default false, `setup_done = true`). Retire the Applicant Reader (`retired = true`). The internal slug stays as it is (it is only a lookup key).
+- `highsignal`: as today, plus name/description if given.
+- `workspace_dir` validation (400 `bad_folder` with a plain message): empty or missing = null (the template default). Otherwise it must be absolute, exist, be a directory, not be a drive or filesystem root, not be the user's home folder itself, and must not be the Nightshift project folder, inside it (except `<root>/workspace`), or contain it. Store the resolved path.
+- Logs `owner.created` as before, plus `company.set_up { template, has_folder, web_search, red_lines: n }`.
+
+`PATCH /api/company` (owner session, CSRF header): `{ description?, red_lines?, web_search?, workspace_dir? }`, same validation, logs `company.updated { fields }`. Returns `{ company }`.
+
+State `company` gains: `description`, `template`, `web_search`, `folder` (the resolved folder agents read, as a display string), `folder_is_default` (bool).
+
+## C.2 Where agents read, and web search
+
+- The folder agents read (`sample_dir` in jobs, the policy's read dir): `company.workspace_dir` if set; else for `highsignal` the `SAMPLE_PROJECT_DIR` from `.env`; else `resolveFromRoot(company_defaults.workspace_dir)` (created if missing). One helper, `companyFolder(company)` in `server/flow/company.js`.
+- `web_search` for every worker job = `company.web_search && config.<purpose settings>.web_search`.
+- Sample feed, standing applicant briefs, the `mark_reviewed` action and the applicant playbook exist only for `highsignal`. A `blank` company never touches the sample applications database.
+
+## C.3 Day one for a blank company
+
+- The answer to "What did you do yesterday that you shouldn't have?" creates a Load Map item from the answer (`source = 'answer'`, `bucket = 'hand_off'`, `state = 'handed_off'`, `type_key = 'general'`, title = a short version of the answer, at most 80 characters, cut at a word; detail = the full answer), then a brief in `drafting` for the Drafter linked to that item (`load_item_id`, `task_type_id` = general, `worker_agent_id` = Drafter). Confirming makes one task, exactly like a Load Map hand-off. Chief's lines stay the Phase 0 ones where they fit; the confirm line is the general one.
+- `chief_brief` input for a blank company: `task = { key: 'general', label: 'General drafting', description: 'Draft what the owner described. Nothing is sent to anyone.' }`, `item` from the answer, `worker_name = 'Drafter'`, `red_lines` = the company's.
+- Chief's prompts (all purposes) say the company's name and description and never mention High Signal, applicants or entry rules unless the template is `highsignal`. Pass `company_description` and `template` in every Chief job input.
+- Retired agents are not listed in `agents` and never run.
+
+## C.4 Client
+
+- Setup screen: your name, password, then "Your company": name, what it does (one line), template choice (default "My company", second "High Signal sample (invented applicants)"), folder agents may read (optional text field with a plain hint: leave empty to use Nightshift's own workspace folder), red lines (one per line, prefilled with the three defaults, with a small hint: "Working with kids? Add: Never contact a parent or a player. No child's personal details in drafts." and a button that adds those two lines), web search toggle (off by default, hint: "Searches send words to a search engine. Leave off if your work involves private people or children."). One primary button.
+- Header and Chief's lines use `state.company.name`.
+- The brief card's red lines get a small "Edit red lines" control (PATCH `/api/company`).
+- A small company line somewhere quiet (for example under the brand): folder in use and whether web search is on.
+
+## C.5 Ownership
+
+| Worker | Branch | Files |
+| --- | --- | --- |
+| Server | `c1/server` | everything under `server/` except migrations, `server/clock.js`, `server/events/log.js`; plus `test/company*.test.js` and changes to existing tests only where a fixture must name a template explicitly (never weaken an assertion) |
+| Client | `c1/client` | `client/*` |
+| Lead | `main` | migrations, config, `workspace/`, docs, scripts |

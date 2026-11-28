@@ -61,5 +61,24 @@
   "guide": {
     "tick_seconds": 60,
     "framework": "founder"
+  },
+  "company_defaults": {
+    "red_lines": [
+      "No agent sends, posts or publishes anything.",
+      "No agent contacts anyone.",
+      "No agent pays, buys or deletes anything."
+    ],
+    "workspace_dir": "./workspace",
+    "web_search": false
+  },
+  "templates": {
+    "blank": {
+      "label": "My company",
+      "day_one_task": "general"
+    },
+    "highsignal": {
+      "label": "High Signal sample (invented applicants)",
+      "day_one_task": "applicant_review"
+    }
   }
 }
