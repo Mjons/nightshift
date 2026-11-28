@@ -1,0 +1,149 @@
+// Needs You: anything waiting on a person. Resolving an item is the only way work leaves it.
+// Approving a draft page is approving the draft, never the applicant: nothing here contacts,
+// accepts or rejects anyone, and nothing is sent anywhere.
+import { query, tx } from '../db/pool.js';
+import { logEvent } from '../events/log.js';
+import { badRequest, conflict, notFound } from '../routes/http.js';
+import { validateApplicantPage } from './shapes.js';
+import { raiseCap } from './spend.js';
+import { kickQueue } from './queue.js';
+import { reopenFailedBrief } from './brief.js';
+
+export const ACTIONS = {
+  draft_review: ['approve', 'approve_edited', 'send_back'],
+  spend_cap: ['raise_cap', 'wait'],
+  agent_error: ['retry', 'dismiss'],
+};
+
+const ITEM_SELECT = `
+  select n.id, n.kind, n.title, n.state, n.resolution, n.created_at, n.resolved_at, n.task_id,
+         t.subject_label, n.body
+    from needs_you n left join task t on t.id = n.task_id`;
+
+export async function listInbox(companyId) {
+  const [open, resolved] = await Promise.all([
+    query(`${ITEM_SELECT} where n.company_id = $1 and n.state = 'open' order by n.created_at, n.id`, [companyId]),
+    query(`${ITEM_SELECT} where n.company_id = $1 and n.state = 'resolved' order by n.resolved_at desc, n.id limit 20`, [companyId]),
+  ]);
+  return [...open.rows, ...resolved.rows];
+}
+
+export function taskShape(t) {
+  if (!t) return null;
+  const { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at } = t;
+  return { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at };
+}
+
+export async function getInboxItem(companyId, itemId) {
+  const { rows } = await query(`${ITEM_SELECT} where n.id = $1 and n.company_id = $2`, [itemId, companyId]);
+  if (!rows[0]) throw notFound('No such item.');
+  let task = null;
+  if (rows[0].task_id) {
+    ({ rows: [task] } = await query('select * from task where id = $1 and company_id = $2', [rows[0].task_id, companyId]));
+  }
+  return { item: rows[0], task: taskShape(task) };
+}
+
+/** Review of one draft page. Returns nothing to run afterwards. */
+async function resolveDraft(client, { companyId, memberId, item, action, edited_result, note }) {
+  const { rows: [task] } = await client.query(
+    'select * from task where id = $1 and company_id = $2 for update', [item.task_id, companyId]);
+  if (!task) throw notFound('The task for this item is gone.');
+  if (task.state !== 'needs_you') throw conflict('wrong_state', 'This draft was already reviewed.');
+
+  let result = task.result;
+  let resultState;
+  let reviewNote = null;
+  let streak; // 'inc' or 'reset'
+  if (action === 'approve') {
+    resultState = 'approved_untouched';
+    streak = 'inc';
+  } else if (action === 'approve_edited') {
+    const v = validateApplicantPage(edited_result, { expectedApplicantId: task.subject_ref });
+    if (!v.ok) throw badRequest(`The edited page is not valid: ${v.message}`);
+    if (v.forbidden_fields.length) {
+      throw badRequest('A page cannot carry a recommendation, verdict, score or ranking. A person decides.');
+    }
+    result = v.value;
+    resultState = 'approved_edited';
+    streak = 'reset';
+  } else {
+    if (typeof note !== 'string' || !note.trim()) throw badRequest('Say what to change when sending a page back.');
+    if (note.trim().length > 2000) throw badRequest('note can be at most 2000 characters.');
+    reviewNote = note.trim();
+    resultState = 'sent_back';
+    streak = 'reset';
+  }
+
+  await client.query(
+    `update task set state = 'done', result = $2, result_state = $3, review_note = $4, reviewed_at = now()
+      where id = $1`,
+    [task.id, JSON.stringify(result), resultState, reviewNote]);
+  await client.query(
+    `update trust set streak = ${streak === 'inc' ? 'streak + 1' : '0'}, updated_at = now()
+      where agent_id = $1 and task_type_id = $2`,
+    [task.owner_agent_id, task.task_type_id]);
+  const details = { agent_id: task.owner_agent_id, type: 'applicant_review' };
+  if (reviewNote) details.note = reviewNote;
+  await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId,
+    kind: `result.${resultState}`, subject_type: 'task', subject_id: task.id, details,
+  }, client);
+  return null;
+}
+
+async function resolveSpendCap(client, { companyId, memberId, action }) {
+  if (action === 'wait') return null;
+  await raiseCap(client, { companyId, memberId });
+  return () => kickQueue(companyId);
+}
+
+async function resolveAgentError(client, { companyId, item, action }) {
+  if (action === 'dismiss') return null;
+  if (item.body?.brief_id) return reopenFailedBrief(client, companyId, item.body.brief_id);
+  if (item.task_id) {
+    // A sign-in failure left its task queued; an ordinary failure left it failed. Both go back in line.
+    await client.query(
+      `update task set state = 'queued', error = null, started_at = null, finished_at = null
+        where id = $1 and company_id = $2 and state in ('failed', 'queued')`,
+      [item.task_id, companyId]);
+  }
+  return () => kickQueue(companyId);
+}
+
+/**
+ * Resolves one item. Work that should only start after commit (queue, brief redraft) is
+ * returned from the per-kind handler and run once the transaction is done.
+ */
+export async function resolveItem({ companyId, memberId, itemId, action, edited_result, note }) {
+  const after = await tx(async (client) => {
+    const { rows: [item] } = await client.query(
+      'select * from needs_you where id = $1 and company_id = $2 for update', [itemId, companyId]);
+    if (!item) throw notFound('No such item.');
+    if (item.state !== 'open') throw conflict('already_resolved', 'This item is already resolved.');
+    const allowed = ACTIONS[item.kind] || [];
+    if (!allowed.includes(action)) {
+      throw badRequest(`action must be one of: ${allowed.join(', ') || 'none for this item'}.`);
+    }
+
+    const args = { companyId, memberId, item, action, edited_result, note };
+    let then = null;
+    if (item.kind === 'draft_review') then = await resolveDraft(client, args);
+    else if (item.kind === 'spend_cap') then = await resolveSpendCap(client, args);
+    else if (item.kind === 'agent_error') then = await resolveAgentError(client, args);
+
+    const resolution = item.kind === 'draft_review'
+      ? { approve: 'approved_untouched', approve_edited: 'approved_edited', send_back: 'sent_back' }[action]
+      : action;
+    await client.query(
+      `update needs_you set state = 'resolved', resolution = $2, resolved_at = now(), resolved_by = $3 where id = $1`,
+      [item.id, resolution, memberId]);
+    await logEvent({
+      company_id: companyId, actor_type: 'member', actor_id: memberId,
+      kind: 'needs_you.resolved', subject_type: 'needs_you', subject_id: item.id,
+      details: { kind: item.kind, action },
+    }, client);
+    return then;
+  });
+  if (after) after();
+}

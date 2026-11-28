@@ -1,0 +1,182 @@
+// Every agent run goes through runAgent, so every run is spend-checked, logged on the way in,
+// logged on the way out with model, tokens and cost, and has its tool calls on the record.
+import { randomUUID } from 'node:crypto';
+import { query } from '../db/pool.js';
+import { logEvent } from '../events/log.js';
+import { checkSpend, recordCapHit } from './spend.js';
+
+export const AUTH_MESSAGE =
+  'Nightshift could not sign in to Claude. Sign in to Claude Code on this machine ' +
+  '(open a terminal, run claude and log in), then press Retry.';
+
+const PLAIN = {
+  auth: AUTH_MESSAGE,
+  budget: 'The run reached its spend limit before it finished.',
+  max_turns: 'The run used all its turns before it finished.',
+  invalid_output: "The agent's answer did not have the right shape, so nothing was stored.",
+  timeout: 'The run took too long and was stopped.',
+  crashed: 'The agent stopped unexpectedly.',
+  rate_limit: 'Claude is busy right now. Wait a few minutes, then press Retry.',
+  sdk: 'Claude Code returned an error.',
+  spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Retry.",
+};
+
+/** One plain sentence for the owner, by error code. The raw message stays in the item body. */
+export function plainError(error) {
+  return PLAIN[error?.code] || 'The run failed.';
+}
+
+let injectedRunner = null;
+
+/** Tests inject a fake runJob here. Pass null to go back to the real one. */
+export function setRunner(fn) {
+  injectedRunner = fn;
+}
+
+// Loaded lazily so the server starts (and tests run) even before server/agents/runner.js exists.
+async function loadRunner() {
+  if (injectedRunner) return injectedRunner;
+  const mod = await import('../agents/runner.js');
+  return mod.runJob;
+}
+
+export const simulateMode = () => process.env.NIGHTSHIFT_SIMULATE === '1';
+
+function failure(runId, code, message) {
+  return { ok: false, run_id: runId, simulated: simulateMode(), structured: null, text: '', error: { code, message }, usage: null, tool_calls: [], api_key_source: null };
+}
+
+function usageColumns(usage) {
+  if (!usage || typeof usage !== 'object') return {};
+  const int = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : null);
+  const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+  return {
+    model: typeof usage.model === 'string' ? usage.model : null,
+    tokens_in: int(usage.tokens_in),
+    tokens_out: int(usage.tokens_out),
+    tokens_cache_read: int(usage.tokens_cache_read),
+    tokens_cache_write: int(usage.tokens_cache_write),
+    cost_usd: num(usage.cost_usd),
+  };
+}
+
+const short = (s, n = 200) => (typeof s === 'string' ? s.slice(0, n) : '');
+
+/**
+ * Runs one agent job.
+ * @param {object} p
+ *   company, agent       rows from the DB
+ *   purpose, rung, input see CONTRACTS 5.2/5.3
+ *   subject              { type: 'task'|'brief', id } that the run's events point at
+ *   taskId               set for task runs, so a cap hit can park the task as blocked
+ *   maxTurns, timeoutMs  optional limits
+ *   validate(structured) -> { ok, value, message, stripped_fields?, forbidden_fields? }
+ * @returns {Promise<
+ *   { status: 'blocked', check } |
+ *   { status: 'ok', run_id, result, value } |
+ *   { status: 'failed', run_id, result, error }>}
+ */
+export async function runAgent({ company, agent, purpose, rung, input, subject, taskId = null, maxTurns, timeoutMs, validate }) {
+  const check = await checkSpend(company, agent);
+  if (check.blocked) {
+    await recordCapHit({ company, agent, check, taskId });
+    return { status: 'blocked', check };
+  }
+
+  const runId = randomUUID();
+  const job = {
+    run_id: runId,
+    company_id: company.id,
+    agent: { id: agent.id, name: agent.name, kind: agent.kind, playbook: agent.playbook, model: agent.model },
+    purpose,
+    rung,
+    input,
+    max_budget_usd: check.max_budget_usd,
+    max_turns: maxTurns,
+    timeout_ms: timeoutMs,
+  };
+  const base = {
+    company_id: company.id, actor_type: 'agent', actor_id: agent.id,
+    subject_type: subject.type, subject_id: subject.id,
+  };
+
+  await query(`update agent set status = 'running' where id = $1`, [agent.id]);
+  await logEvent({ ...base, kind: 'agent.run.started', details: { run_id: runId, purpose, rung, simulated: simulateMode() } });
+
+  // Tool events arrive while the run is going. Chain them so they land in the order they happened.
+  let toolLog = Promise.resolve();
+  let toolEvents = 0;
+  const logTool = (t) => {
+    const denied = t.decision === 'deny';
+    const details = { run_id: runId, tool: short(t.tool, 120), input_summary: short(t.input_summary) };
+    if (denied) Object.assign(details, { reason: short(t.reason, 300), red_line: t.red_line === true });
+    return logEvent({ ...base, kind: denied ? 'tool.denied' : 'tool.called', details });
+  };
+  const onEvent = (evt) => {
+    if (!evt || evt.type !== 'tool') return;
+    toolEvents++;
+    toolLog = toolLog.then(() => logTool(evt)).catch((err) => console.error('[runs] tool event not logged:', err.message));
+  };
+
+  let result;
+  try {
+    const runJob = await loadRunner();
+    result = await runJob(job, { onEvent });
+  } catch (err) {
+    // runJob promises not to throw for agent failures, so this is a bug or a missing module.
+    console.error('[runs] runner threw:', err?.message);
+    result = failure(runId, 'crashed', 'The agent runner stopped unexpectedly.');
+  }
+  if (!result || typeof result !== 'object') result = failure(runId, 'crashed', 'The agent runner returned nothing.');
+  await toolLog;
+  // Fallback: a runner that only reports tool calls at the end still leaves them on the record.
+  if (toolEvents === 0 && Array.isArray(result.tool_calls)) {
+    for (const t of result.tool_calls) await logTool(t);
+  }
+
+  let error = result.ok ? null : (result.error || { code: 'crashed', message: 'The run failed without a reason.' });
+  let value = null;
+  const extra = {};
+  if (!error && validate) {
+    const v = validate(result.structured);
+    if (!v.ok) {
+      error = { code: 'invalid_output', message: v.message };
+    } else {
+      value = v.value;
+      if (v.stripped_fields?.length) extra.stripped_fields = v.stripped_fields;
+      if (v.forbidden_fields?.length) {
+        // Same shape as a tool.denied, so the log reads the same way for every red-line catch.
+        extra.safety_note = {
+          reason: 'The page carried a judgement on the applicant. It was removed before storing.',
+          red_line: true,
+          fields: v.forbidden_fields,
+        };
+      }
+    }
+  } else if (!error) {
+    value = result.structured ?? null;
+  }
+  if (error?.code === 'auth') error = { code: 'auth', message: AUTH_MESSAGE };
+  if (error) error = { code: String(error.code || 'crashed'), message: short(String(error.message || ''), 1000) };
+
+  await query(`update agent set status = 'idle' where id = $1`, [agent.id]);
+  const usage = usageColumns(result.usage);
+  const simulated = result.simulated === true;
+  if (error) {
+    await logEvent({ ...base, ...usage, kind: 'agent.run.failed', details: { run_id: runId, purpose, error, simulated } });
+    return { status: 'failed', run_id: runId, result, error };
+  }
+  await logEvent({
+    ...base, ...usage, kind: 'agent.run.finished',
+    details: {
+      run_id: runId, purpose,
+      num_turns: result.usage?.num_turns ?? null,
+      duration_ms: result.usage?.duration_ms ?? null,
+      web_searches: result.usage?.web_searches ?? null,
+      api_key_source: result.api_key_source ?? null,
+      simulated,
+      ...extra,
+    },
+  });
+  return { status: 'ok', run_id: runId, result, value };
+}
