@@ -1,5 +1,7 @@
-// The brief: the owner's answer becomes a Chief draft, the owner edits and confirms it,
-// and confirming turns it into one task per new applicant.
+// The brief: the owner's answer (or a Load Map item handed off) becomes a Chief draft, the owner
+// edits and confirms it. Confirming an applicant review brief turns it into one task per new
+// applicant (Phase 0, and the brief keeps standing). Confirming a brief for a Load Map item turns
+// it into exactly one task for that item.
 import { query, tx, samplePool } from '../db/pool.js';
 import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
@@ -14,29 +16,46 @@ export const LINES = {
   answered: "Let's hand that off. I'll draft the brief.",
   confirmed: (n) => `On it. ${n} applicants. Drafts land in Needs You as they finish.`,
   confirmedNone: 'No new applicants right now. Nothing to draft.',
+  confirmedOne: (worker) => `On it. ${worker} has it. The draft lands in Needs You.`,
   draftFailed: "I couldn't draft that brief. It's in Needs You with the reason.",
 };
 
+export const APPLICANT_TYPE = 'applicant_review';
+
 export const DAY_ONE_TASK = {
-  key: 'applicant_review',
+  key: APPLICANT_TYPE,
   label: 'Applicant review',
   description: 'For each new applicant, draft one page that checks the application against the three published entry rules. A person decides. Nothing is sent.',
 };
+
+/** The task description Chief writes a brief for: the applicant task, or a general draft of a type. */
+export function taskFor(taskType) {
+  if (!taskType || taskType.key === APPLICANT_TYPE) return DAY_ONE_TASK;
+  const label = taskType.label || 'General drafting';
+  return {
+    key: taskType.key,
+    label,
+    description: `Draft ${label.toLowerCase()} for the owner to review. The worker reads and drafts only. A person decides. Nothing is sent.`,
+  };
+}
 
 // Chief has no tools, so a couple of turns is plenty to produce structured output.
 const CHIEF_MAX_TURNS = 4;
 
 /** A brief in one of these states is the one the stage follows. */
 export const ACTIVE_STATES = ['drafting', 'draft', 'confirmed', 'completed'];
+/** A brief the owner has not confirmed yet. Only one may be in progress at a time. */
+export const IN_PROGRESS_STATES = ['drafting', 'draft'];
 
-async function activeBriefExists(client, companyId) {
+async function briefExists(client, companyId, states, exceptId = null) {
   const { rows } = await client.query(
-    `select 1 from brief where company_id = $1 and state = any($2) limit 1`, [companyId, ACTIVE_STATES]);
+    `select 1 from brief where company_id = $1 and state = any($2) and ($3::uuid is null or id <> $3) limit 1`,
+    [companyId, states, exceptId]);
   return rows.length > 0;
 }
 
-/** Locks Chief's row so two answers sent at once cannot both start a brief. */
-async function lockChief(client, companyId) {
+/** Locks Chief's row so two answers (or hand-offs) sent at once cannot both start a brief. */
+export async function lockChief(client, companyId) {
   const { rows } = await client.query(
     `select * from agent where company_id = $1 and kind = 'chief' for update`, [companyId]);
   return rows[0];
@@ -57,13 +76,27 @@ async function unlockModules(client, companyId) {
   }
 }
 
-/** The owner's answer to Chief's question. Starts the brief draft in the background. */
+/** The worker a type's tasks go to: its specialist, else the generalist for its playbook, else the Drafter. */
+export async function workerForType(client, companyId, taskType) {
+  if (taskType?.specialist_agent_id) {
+    const { rows } = await client.query('select * from agent where id = $1 and company_id = $2', [taskType.specialist_agent_id, companyId]);
+    if (rows[0]) return rows[0];
+  }
+  const { rows } = await client.query(
+    `select * from agent where company_id = $1 and kind = 'worker' and playbook = any($2)
+      order by (playbook = $3) desc, specialist, created_at limit 1`,
+    [companyId, [taskType?.playbook || 'general-draft', 'general-draft'], taskType?.playbook || 'general-draft']);
+  return rows[0] || null;
+}
+
+/** The owner's answer to Chief's first question. Starts the brief draft in the background. */
 export async function answerQuestion({ companyId, memberId, text }) {
   const briefId = await tx(async (client) => {
     const chief = await lockChief(client, companyId);
     if (!chief?.name) throw conflict('wrong_stage', 'Name Chief first.');
-    if (await activeBriefExists(client, companyId)) throw conflict('busy', 'There is already a brief.');
+    if (await briefExists(client, companyId, ACTIVE_STATES)) throw conflict('busy', 'There is already a brief.');
     const taskType = await getTaskType(companyId, DAY_ONE_TASK.key, client);
+    const worker = taskType ? await workerForType(client, companyId, taskType) : null;
 
     await postMessage(client, { companyId, authorType: 'member', authorId: memberId, body: text });
     await logEvent({
@@ -72,14 +105,38 @@ export async function answerQuestion({ companyId, memberId, text }) {
     }, client);
     await unlockModules(client, companyId);
     const { rows } = await client.query(
-      `insert into brief (company_id, task_type_id, created_by_member_id, source_answer, state)
-       values ($1, $2, $3, $4, 'drafting') returning id`,
-      [companyId, taskType?.id ?? null, memberId, text]);
+      `insert into brief (company_id, task_type_id, created_by_member_id, source_answer, state, worker_agent_id)
+       values ($1, $2, $3, $4, 'drafting', $5) returning id`,
+      [companyId, taskType?.id ?? null, memberId, text, worker?.id ?? null]);
     await postMessage(client, { companyId, authorType: 'agent', authorId: chief.id, body: LINES.answered });
     return rows[0].id;
   });
   track(draftBrief(companyId, briefId), 'brief');
   return briefId;
+}
+
+/** Everything Chief needs to word a brief: the task, the worker's name, and the item if any. */
+async function briefInput(company, chief, owner, brief) {
+  const [{ rows: [taskType] }, { rows: [worker] }, { rows: [item] }] = await Promise.all([
+    query('select * from task_type where id = $1', [brief.task_type_id]),
+    query('select name from agent where id = $1', [brief.worker_agent_id]),
+    query('select title, detail from load_item where id = $1', [brief.load_item_id]),
+  ]);
+  const task = taskFor(taskType);
+  const fallbackWorker = worker?.name || (await getAgents(company.id)).worker?.name || '';
+  const input = {
+    owner_name: owner?.name || '',
+    chief_name: chief.name,
+    company_name: company.name,
+    answer: brief.source_answer || '',
+    red_lines: company.red_lines || [],
+    task,
+    // Phase 0 name for the same field. Kept until the Chief prompt reads `task` (Worker 3), then remove.
+    day_one_task: task,
+    worker_name: fallbackWorker,
+  };
+  if (item) input.item = { title: item.title, detail: item.detail || '' };
+  return input;
 }
 
 /** Runs Chief on a brief in `drafting`. Never throws: any failure lands in Needs You. */
@@ -95,14 +152,7 @@ export async function draftBrief(companyId, briefId) {
       company, agent: chief,
       purpose: 'chief_brief',
       rung: 'none',
-      input: {
-        owner_name: owner?.name || '',
-        chief_name: chief.name,
-        company_name: company.name,
-        answer: brief.source_answer || '',
-        red_lines: company.red_lines || [],
-        day_one_task: DAY_ONE_TASK,
-      },
+      input: await briefInput(company, chief, owner, brief),
       subject: { type: 'brief', id: briefId },
       maxTurns: CHIEF_MAX_TURNS,
       validate: validateBriefDraft,
@@ -192,40 +242,66 @@ async function newApplicants() {
   }
 }
 
-/** Confirm: one task per new applicant, handed to the worker, then the queue starts. */
+/** Confirm the brief. Applicant review: Phase 0 behaviour. Anything else: one task for its item. */
 export async function confirmBrief({ companyId, memberId, briefId }) {
+  const { rows: [peek] } = await query(
+    `select t.key from brief b left join task_type t on t.id = b.task_type_id where b.id = $1 and b.company_id = $2`,
+    [briefId, companyId]);
+  if (!peek) throw notFound('No such brief.');
+  // A brief from before task types were stored is the Phase 0 applicant brief.
+  if (!peek.key || peek.key === APPLICANT_TYPE) return confirmApplicantBrief({ companyId, memberId, briefId });
+  return confirmItemBrief({ companyId, memberId, briefId });
+}
+
+async function lockDraft(client, companyId, briefId) {
+  const { rows: [brief] } = await client.query(
+    'select * from brief where id = $1 and company_id = $2 for update', [briefId, companyId]);
+  if (!brief) throw notFound('No such brief.');
+  if (brief.state !== 'draft') throw conflict('wrong_state', 'Only a draft brief can be confirmed.');
+  return brief;
+}
+
+async function markConfirmed(client, { companyId, memberId, briefId, standing }) {
+  await client.query(
+    `update brief set state = 'confirmed', standing = $2, confirmed_at = now(), updated_at = now() where id = $1`,
+    [briefId, standing]);
+  await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId,
+    kind: 'brief.confirmed', subject_type: 'brief', subject_id: briefId, details: {},
+  }, client);
+}
+
+async function createTask(client, { companyId, memberId, brief, taskType, agentId, subjectRef, subjectLabel }) {
+  // clock_timestamp, not now(): every row in this transaction would share now(), and the
+  // queue runs tasks in created_at order, which must follow the applicant order.
+  const { rows: [task] } = await client.query(
+    `insert into task (company_id, brief_id, task_type_id, owner_agent_id, subject_ref, subject_label, created_at)
+     values ($1, $2, $3, $4, $5, $6, clock_timestamp()) returning id`,
+    [companyId, brief.id, taskType.id, agentId, subjectRef, subjectLabel]);
+  await logEvent({
+    company_id: companyId, actor_type: 'system', kind: 'task.created',
+    subject_type: 'task', subject_id: task.id, details: { type: taskType.key, subject_ref: subjectRef },
+  }, client);
+  await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId, kind: 'task.handed_off',
+    subject_type: 'task', subject_id: task.id, details: { type: taskType.key, agent_id: agentId },
+  }, client);
+  return task;
+}
+
+/** Phase 0: one task per new applicant. The brief stays standing so new applicants keep coming in. */
+async function confirmApplicantBrief({ companyId, memberId, briefId }) {
   // Read before the transaction: the sample DB is another server and must not hold our locks open.
   const applicants = await newApplicants();
   const n = await tx(async (client) => {
-    const { rows: [brief] } = await client.query(
-      'select * from brief where id = $1 and company_id = $2 for update', [briefId, companyId]);
-    if (!brief) throw notFound('No such brief.');
-    if (brief.state !== 'draft') throw conflict('wrong_state', 'Only a draft brief can be confirmed.');
+    const brief = await lockDraft(client, companyId, briefId);
     const { chief, worker } = await getAgents(companyId, client);
     const taskType = await getTaskType(companyId, DAY_ONE_TASK.key, client);
+    const agentId = taskType.specialist_agent_id || brief.worker_agent_id || worker.id;
 
-    await client.query(
-      `update brief set state = 'confirmed', confirmed_at = now(), updated_at = now() where id = $1`, [briefId]);
-    await logEvent({
-      company_id: companyId, actor_type: 'member', actor_id: memberId,
-      kind: 'brief.confirmed', subject_type: 'brief', subject_id: briefId, details: {},
-    }, client);
-
+    await markConfirmed(client, { companyId, memberId, briefId, standing: true });
     for (const a of applicants) {
-      // clock_timestamp, not now(): every row in this transaction would share now(), and the
-      // queue runs tasks in created_at order, which must follow the applicant order.
-      const { rows: [task] } = await client.query(
-        `insert into task (company_id, brief_id, task_type_id, owner_agent_id, subject_ref, subject_label, created_at)
-         values ($1, $2, $3, $4, $5, $6, clock_timestamp()) returning id`,
-        [companyId, briefId, taskType.id, worker.id, a.id, a.full_name]);
-      await logEvent({
-        company_id: companyId, actor_type: 'system', kind: 'task.created',
-        subject_type: 'task', subject_id: task.id, details: { type: DAY_ONE_TASK.key, subject_ref: a.id },
-      }, client);
-      await logEvent({
-        company_id: companyId, actor_type: 'member', actor_id: memberId, kind: 'task.handed_off',
-        subject_type: 'task', subject_id: task.id, details: { type: DAY_ONE_TASK.key, agent_id: worker.id },
-      }, client);
+      await createTask(client, { companyId, memberId, brief, taskType, agentId, subjectRef: a.id, subjectLabel: a.full_name });
     }
     await postMessage(client, {
       companyId, authorType: 'agent', authorId: chief.id,
@@ -239,6 +315,31 @@ export async function confirmBrief({ companyId, memberId, briefId }) {
   return n;
 }
 
+/** A brief for one Load Map item: exactly one task, owned by the brief's worker. */
+async function confirmItemBrief({ companyId, memberId, briefId }) {
+  await tx(async (client) => {
+    const brief = await lockDraft(client, companyId, briefId);
+    const { chief } = await getAgents(companyId, client);
+    const { rows: [taskType] } = await client.query('select * from task_type where id = $1', [brief.task_type_id]);
+    // The specialist may have been named after the brief was drafted; it takes the work if so.
+    const worker = brief.worker_agent_id && !taskType.specialist_agent_id
+      ? (await client.query('select * from agent where id = $1', [brief.worker_agent_id])).rows[0]
+      : await workerForType(client, companyId, taskType);
+    const { rows: [item] } = await client.query(
+      'select id, title from load_item where id = $1 and company_id = $2', [brief.load_item_id, companyId]);
+
+    await markConfirmed(client, { companyId, memberId, briefId, standing: false });
+    await createTask(client, {
+      companyId, memberId, brief, taskType, agentId: worker.id,
+      subjectRef: item?.id ?? brief.id,
+      subjectLabel: item?.title ?? (brief.goal || taskType.label).slice(0, 200),
+    });
+    await postMessage(client, { companyId, authorType: 'agent', authorId: chief.id, body: LINES.confirmedOne(worker.name) });
+  });
+  kickQueue(companyId);
+  return 1;
+}
+
 /** Retry from an agent_error item: the failed brief goes back to drafting. Runs inside the resolve tx. */
 export async function reopenFailedBrief(client, companyId, briefId) {
   const { rows: [brief] } = await client.query(
@@ -246,7 +347,10 @@ export async function reopenFailedBrief(client, companyId, briefId) {
   if (!brief) throw notFound('No such brief.');
   if (brief.state !== 'failed') throw conflict('wrong_state', 'That brief is not waiting for a retry.');
   await lockChief(client, companyId);
-  if (await activeBriefExists(client, companyId)) throw conflict('wrong_state', 'A newer brief is already in progress.');
+  // The first brief cannot come back once another brief exists. A Load Map brief only waits for
+  // the brief in progress, since confirmed briefs keep running beside it.
+  const blocking = brief.load_item_id ? IN_PROGRESS_STATES : ACTIVE_STATES;
+  if (await briefExists(client, companyId, blocking, briefId)) throw conflict('wrong_state', 'A newer brief is already in progress.');
   await client.query(`update brief set state = 'drafting', updated_at = now() where id = $1`, [briefId]);
   return () => track(draftBrief(companyId, briefId), 'brief');
 }
