@@ -1,0 +1,362 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api, subscribe } from './api.js';
+import Setup from './screens/Setup.jsx';
+import Login from './screens/Login.jsx';
+import MapView from './screens/Map.jsx';
+import BriefCard from './components/BriefCard.jsx';
+import Inbox from './components/Inbox.jsx';
+import ItemDetail from './components/DraftPage.jsx';
+import Thread from './components/Thread.jsx';
+import Activity from './components/Activity.jsx';
+import SpendCounter from './components/SpendCounter.jsx';
+import { Moon, PersonDot } from './components/Node.jsx';
+
+const GATE_STAGES = new Set(['setup', 'login']);
+const LIVE_STAGES = new Set(['drafting', 'working']);
+
+export default function App() {
+  const [state, setState] = useState(null);
+  const [offline, setOffline] = useState('');
+  const [messages, setMessages] = useState([]);
+  const [items, setItems] = useState([]);
+  const [openItemId, setOpenItemId] = useState(null);
+  const [openItem, setOpenItem] = useState(null);
+  const [viewBrief, setViewBrief] = useState(null);
+  const [drawer, setDrawer] = useState(null); // 'thread' | 'activity' | null
+  const [inboxDuringReview, setInboxDuringReview] = useState(false);
+  const [holdBrief, setHoldBrief] = useState(null);
+  const [version, setVersion] = useState(0);
+  const [landKey, setLandKey] = useState(0);
+
+  const chiefRef = useRef(null);
+  const youRef = useRef(null);
+  const openItemIdRef = useRef(null);
+  openItemIdRef.current = openItemId;
+  const draftedRef = useRef(null);
+
+  // Refetch everything the current view needs. Calls that overlap are folded into one follow-up run.
+  const inflight = useRef(null);
+  const again = useRef(false);
+  const refresh = useCallback(async () => {
+    if (inflight.current) {
+      again.current = true;
+      return inflight.current;
+    }
+    const run = (async () => {
+      do {
+        again.current = false;
+        try {
+          const s = await api.state();
+          setOffline('');
+          if (GATE_STAGES.has(s.stage)) {
+            setState(s);
+            continue;
+          }
+          const needsInbox = s.modules?.needs_you === 'unlocked';
+          const itemId = openItemIdRef.current;
+          const [t, inbox, detail] = await Promise.all([
+            api.thread().catch(() => null),
+            needsInbox ? api.inbox().catch(() => null) : Promise.resolve({ items: [] }),
+            itemId ? api.inboxItem(itemId).catch(() => null) : Promise.resolve(null),
+          ]);
+          setState(s);
+          if (t) setMessages(t.messages || []);
+          if (inbox) setItems(inbox.items || []);
+          if (detail && openItemIdRef.current === itemId) setOpenItem(detail);
+
+          // A draft landing on You gets a small pulse.
+          const drafted = (s.tasks?.needs_you || 0) + (s.tasks?.done || 0);
+          if (draftedRef.current != null && drafted > draftedRef.current) setLandKey((k) => k + 1);
+          draftedRef.current = drafted;
+        } catch (err) {
+          setOffline(err.message || 'Could not reach Nightshift.');
+        }
+      } while (again.current);
+      setVersion((v) => v + 1);
+    })();
+    inflight.current = run;
+    try {
+      await run;
+    } finally {
+      inflight.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
+
+  const stage = state?.stage;
+  const authed = Boolean(stage) && !GATE_STAGES.has(stage);
+
+  // Live updates while signed in.
+  useEffect(() => {
+    if (!authed) return undefined;
+    return subscribe(() => refresh());
+  }, [authed, refresh]);
+
+  // Slow polling in case the stream drops while something is running.
+  const live = LIVE_STAGES.has(stage) || Boolean(state?.chat_pending) || (state?.tasks?.running || 0) > 0;
+  useEffect(() => {
+    if (!live && !offline) return undefined;
+    const t = setInterval(refresh, 5000);
+    return () => clearInterval(t);
+  }, [live, offline, refresh]);
+
+  // Leaving the review stage resets the "peek at inbox" toggle.
+  useEffect(() => {
+    if (stage !== 'brief_review') setInboxDuringReview(false);
+  }, [stage]);
+
+  const chiefLine = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].author_type !== 'member' && messages[i].body) return messages[i].body;
+    }
+    if (stage === 'ask') return "What did you do yesterday that you shouldn't have?";
+    return null;
+  }, [messages, stage]);
+
+  const ownerLine = useMemo(() => {
+    const last = messages[messages.length - 1];
+    return last && last.author_type === 'member' ? last.body : null;
+  }, [messages]);
+
+  const openItemById = useCallback(async (id) => {
+    setOpenItemId(id);
+    setOpenItem(null);
+    try {
+      const d = await api.inboxItem(id);
+      if (openItemIdRef.current === id) setOpenItem(d);
+    } catch {
+      setOpenItemId(null);
+    }
+  }, []);
+
+  const resolve = useCallback(
+    async (id, payload) => {
+      await api.resolve(id, payload);
+      setOpenItemId(null);
+      setOpenItem(null);
+      await refresh();
+    },
+    [refresh],
+  );
+
+  const send = useCallback(
+    async (text) => {
+      if (stage === 'name_chief') await api.nameChief(text);
+      else await api.message(text);
+      await refresh();
+    },
+    [stage, refresh],
+  );
+
+  const openBrief = useCallback(
+    async (id) => {
+      if (state?.brief?.id === id && state.brief.state === 'draft') {
+        setInboxDuringReview(false);
+        setOpenItemId(null);
+        setViewBrief(null);
+        return;
+      }
+      try {
+        const d = await api.brief(id);
+        setOpenItemId(null);
+        setViewBrief(d.brief);
+      } catch {
+        /* the toggle simply does nothing if the brief is gone */
+      }
+    },
+    [state],
+  );
+
+  async function signOut() {
+    try {
+      await api.logout();
+    } catch {
+      /* signing out locally is enough */
+    }
+    setMessages([]);
+    setItems([]);
+    setOpenItemId(null);
+    setOpenItem(null);
+    setViewBrief(null);
+    setDrawer(null);
+    draftedRef.current = null;
+    refresh();
+  }
+
+  if (!state) {
+    return (
+      <div className="boot" role="status">
+        {offline ? <p className="form-error">{offline} Retrying.</p> : <Moon size={36} className="boot-moon" />}
+      </div>
+    );
+  }
+
+  if (stage === 'setup') {
+    return (
+      <Shell state={state} offline={offline}>
+        <Setup companyName={state.company?.name} onDone={refresh} />
+      </Shell>
+    );
+  }
+  if (stage === 'login') {
+    return (
+      <Shell state={state} offline={offline}>
+        <Login companyName={state.company?.name} onDone={refresh} />
+      </Shell>
+    );
+  }
+
+  const brief = state.brief;
+  const inboxUnlocked = state.modules?.needs_you === 'unlocked';
+  const inboxVisible = inboxUnlocked && (items.length > 0 || stage === 'working' || stage === 'results');
+  const inboxOpenCount = items.filter((i) => i.state === 'open').length;
+  const chiefName = state.chief?.name || 'Chief';
+
+  let panel = null;
+  const reviewBrief = holdBrief || (stage === 'brief_review' && !inboxDuringReview ? brief : null);
+  if (reviewBrief) {
+    panel = (
+      <BriefCard
+        key={`draft-${reviewBrief.id}`}
+        brief={reviewBrief}
+        redLines={state.company?.red_lines}
+        chiefName={chiefName}
+        chiefRef={chiefRef}
+        emerge
+        inboxOpen={inboxOpenCount}
+        onShowInbox={() => setInboxDuringReview(true)}
+        onConfirmStart={() => setHoldBrief(reviewBrief)}
+        onConfirmed={() => {
+          setHoldBrief(null);
+          refresh();
+        }}
+      />
+    );
+  } else if (openItemId && openItem?.item) {
+    panel = (
+      <ItemDetail
+        key={openItem.item.id}
+        item={openItem.item}
+        task={openItem.task}
+        onBack={() => {
+          setOpenItemId(null);
+          setOpenItem(null);
+        }}
+        onResolve={resolve}
+      />
+    );
+  } else if (viewBrief) {
+    const fresh = brief && brief.id === viewBrief.id ? brief : viewBrief;
+    panel = (
+      <BriefCard
+        key={`view-${fresh.id}-${fresh.state}`}
+        brief={fresh}
+        redLines={state.company?.red_lines}
+        chiefName={chiefName}
+        chiefRef={chiefRef}
+        emerge
+        onClose={() => setViewBrief(null)}
+      />
+    );
+  } else if (inboxVisible || (stage === 'brief_review' && inboxDuringReview)) {
+    panel = (
+      <Inbox
+        items={items}
+        stage={stage}
+        tasks={state.tasks}
+        onOpen={openItemById}
+        onShowBrief={stage === 'brief_review' ? () => setInboxDuringReview(false) : null}
+      />
+    );
+  }
+
+  const briefChip =
+    brief && (brief.state === 'confirmed' || brief.state === 'completed') && !holdBrief && !viewBrief
+      ? { label: brief.goal || 'Brief', onOpen: () => setViewBrief(brief) }
+      : null;
+
+  const drawerNode =
+    drawer === 'thread' ? (
+      <Thread messages={messages} onClose={() => setDrawer(null)} onOpenBrief={openBrief} />
+    ) : drawer === 'activity' ? (
+      <Activity version={version} onClose={() => setDrawer(null)} />
+    ) : null;
+
+  // Activity is worth a look only once the owner has answered and things started happening.
+  const showActivity = state.modules?.briefs === 'unlocked';
+
+  return (
+    <Shell
+      state={state}
+      offline={offline}
+      tools={
+        <>
+          {showActivity && (
+            <button
+              type="button"
+              className={`btn-link mono ${drawer === 'activity' ? 'is-on' : ''}`}
+              aria-expanded={drawer === 'activity'}
+              onClick={() => setDrawer(drawer === 'activity' ? null : 'activity')}
+            >
+              Activity
+            </button>
+          )}
+          <button type="button" className="btn-link mono" onClick={signOut}>Sign out</button>
+        </>
+      }
+    >
+      <main className={`work ${panel ? 'has-panel' : ''}`}>
+        <MapView
+          state={state}
+          chiefLine={chiefLine}
+          ownerLine={ownerLine}
+          onSend={send}
+          chiefRef={chiefRef}
+          youRef={youRef}
+          landKey={landKey}
+          briefChip={briefChip}
+          historyCount={messages.length}
+          historyOpen={drawer === 'thread'}
+          onToggleHistory={() => setDrawer(drawer === 'thread' ? null : 'thread')}
+          drawer={drawerNode}
+        />
+        {panel && <div className="panel">{panel}</div>}
+      </main>
+    </Shell>
+  );
+}
+
+function Shell({ state, offline, tools, children }) {
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand-mark" aria-hidden="true">
+            <PersonDot size={10} />
+            <span className="brand-line" />
+            <Moon size={12} />
+          </span>
+          <span className="brand-name">Nightshift</span>
+          {state.company?.name && <span className="brand-company mono">{state.company.name}</span>}
+        </div>
+        <div className="topbar-right">
+          {state.simulate && (
+            <span className="sim-banner mono" title="Agents are not really running. Results are scripted for testing.">
+              Simulated
+            </span>
+          )}
+          {state.spend && <SpendCounter spend={state.spend} />}
+          {tools}
+        </div>
+      </header>
+      {state.auth?.warning && (
+        <div className="auth-warning" role="note">{state.auth.warning}</div>
+      )}
+      {offline && <div className="offline-bar" role="alert">{offline} Retrying.</div>}
+      {children}
+    </div>
+  );
+}
