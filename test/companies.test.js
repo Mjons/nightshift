@@ -522,6 +522,21 @@ test('the total cap blocks across companies, and a raise of the total lets work 
   assert.equal(item.body.scope, 'total');
   assert.match(item.body.message, /^All your companies together reached \$10\.00 today\./);
 
+  // A hits the same wall with a task of its own: its own total item, its task parked.
+  const { rows: [ttA] } = await q(`select id from task_type where company_id = $1 and key = 'general'`, [ids.A]);
+  const drafterA = await agentOf(ids.A, 'general-draft');
+  const { rows: [briefA] } = await q(
+    `insert into brief (company_id, task_type_id, state, goal, worker_agent_id, confirmed_at)
+     values ($1, $2, 'confirmed', 'Draft the rota', $3, now()) returning id`, [ids.A, ttA.id, drafterA.id]);
+  const { rows: [taskA] } = await q(
+    `insert into task (company_id, brief_id, task_type_id, owner_agent_id, subject_ref, subject_label)
+     values ($1, $2, $3, $4, 'rota', 'Coach rota') returning id`, [ids.A, briefA.id, ttA.id, drafterA.id]);
+  await m.queue.kickQueue(ids.A);
+  await m.queue.queueIdle(ids.A);
+  assert.equal((await q('select state from task where id = $1', [taskA.id])).rows[0].state, 'blocked');
+  const { rows: [itemA] } = await q(`select * from needs_you where company_id = $1 and kind = 'spend_cap' and state = 'open'`, [ids.A]);
+  assert.equal(itemA.body.scope, 'total');
+
   // From A, the avatar dot: one open item elsewhere. Totals in State.
   let s = await state();
   assert.equal(s.company.id, ids.A);
@@ -543,6 +558,18 @@ test('the total cap blocks across companies, and a raise of the total lets work 
   s = await state();
   assert.equal(s.spend.total_cap_usd, 10 + m.config.spend.raise_step_usd);
   assert.equal((await m.spend.checkSpend(await companyRow(ids.A), await agentOf(ids.A, 'chief'))).blocked, false);
+
+  // The one raise closed A's total item too, logged in A, and A's parked task ran.
+  const { rows: [closedA] } = await q('select state, resolution from needs_you where id = $1', [itemA.id]);
+  assert.deepEqual(closedA, { state: 'resolved', resolution: 'raise_cap' });
+  const resolvedA = (await eventsIn(ids.A, 'needs_you.resolved')).filter((e) => e.subject_id === itemA.id);
+  assert.equal(resolvedA.length, 1);
+  assert.deepEqual(resolvedA[0].details, { kind: 'spend_cap', action: 'raise_cap', by: 'total_raise', from_company: ids.B });
+  assert.equal(resolvedA[0].actor_type, 'member');
+  await waitFor(async () => (await q('select state from task where id = $1', [taskA.id])).rows[0].state === 'needs_you', "A's task to run");
+  const { rows: allRaises } = await q(`select company_id from event where kind = 'spend.cap_raised'`);
+  assert.deepEqual(allRaises.map((e) => e.company_id), [ids.B], 'the total is raised once');
+  assert.equal(s.spend.total_cap_usd, 10 + m.config.spend.raise_step_usd);
   await m.background.settled();
   assert.equal((await api('POST', `/api/companies/${ids.A}/switch`)).status, 200);
 });
