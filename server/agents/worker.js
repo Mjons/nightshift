@@ -1,23 +1,28 @@
 // The agent child process. runner.js forks this file, sends one job over IPC, and gets back
 // { type: 'started' }, { type: 'tool', ... } events and exactly one { type: 'result' }.
 //
-// Real runs use the Claude Agent SDK with the options from CONTRACTS 5.6. Simulate runs
-// (NIGHTSHIFT_SIMULATE=1) skip the SDK but use the same gate, policy and DB handlers.
-// Whatever happens, this process sends a result before it exits.
+// Real runs use the Claude Agent SDK with the options from CONTRACTS 5.6 and P1.3. Simulate runs
+// (NIGHTSHIFT_SIMULATE=1) skip the SDK but use the same gate, policy, DB handlers and action
+// handler. Whatever happens, this process sends a result before it exits.
+// At copilot and up an applicant reviewer may also send { type: 'action', action, params } when
+// it ASKS for an outward action. The server performs it later; this process never does.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decide, summarizeInput } from './gate.js';
 import {
-  policyFor, SHADOW_BUILTIN_TOOLS, SHADOW_DISALLOWED_TOOLS, DB_READ_TOOLS, STRUCTURED_OUTPUT_TOOL,
+  policyFor, toolsFor, effectiveRung, SHADOW_DISALLOWED_TOOLS, WORKER_RUNGS, ACTIONS,
 } from './rungs.js';
-import { schemaFor, validate, normalizeApplicantPage } from './schemas.js';
+import { schemaFor, validate, normalizeApplicantPage, normalizeLoadMapDraft } from './schemas.js';
 import { buildPrompts } from './prompts.js';
+import { makeMarkReviewedHandler, filterActions } from './actions.js';
+
+export { effectiveRung };
 
 const DEFAULT_BUDGET_USD = 1.5;
-const DEFAULT_TURNS = { chief_brief: 4, chief_chat: 4, applicant_review: 14 };
-const PURPOSES = new Set(['chief_brief', 'chief_chat', 'applicant_review']);
+const DEFAULT_TURNS = { chief_brief: 4, chief_chat: 4, chief_loadmap: 4, applicant_review: 14, general_draft: 12 };
+const PURPOSES = new Set(['chief_brief', 'chief_chat', 'chief_loadmap', 'applicant_review', 'general_draft']);
 
 // Never passed to Claude Code. The runner already removed the first three from this process.
 const SDK_ENV_DROP = new Set(['SAMPLE_DATABASE_URL', 'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET']);
@@ -57,12 +62,6 @@ export function sdkEnv(source = process.env, { allowApiKey = false } = {}) {
   }
   out.CLAUDE_AGENT_SDK_CLIENT_APP = 'nightshift/0.0.1';
   return out;
-}
-
-/** Chief's purposes always run with no tools, whatever the job says. Fail closed on anything odd. */
-export function effectiveRung(job) {
-  if (job.purpose === 'applicant_review' && job.rung === 'shadow') return 'shadow';
-  return 'none';
 }
 
 function positive(n, fallback) {
@@ -112,8 +111,12 @@ export function makeGateHook({ policy, onTool, decisions = new Map() }) {
 }
 
 /**
- * Pure: the SDK options for a job (CONTRACTS 5.6). deps:
- *   policy, hook, systemPrompt, env, buildMcpServer() (shadow only), abortController, stderr
+ * Pure: the SDK options for a job (CONTRACTS 5.6, P1.3). deps:
+ *   hook, systemPrompt, env, buildMcpServer({ withActions }) (applicant_review only),
+ *   abortController, stderr, allowApiKey
+ * Every rung: dontAsk + exact allowlist + deny rules + the PreToolUse gate. Never
+ * bypassPermissions, never canUseTool. The tool lists come from rungs.toolsFor(), the same
+ * table the gate's policy is built from.
  */
 export function buildSdkOptions(job, deps) {
   const rung = effectiveRung(job);
@@ -134,17 +137,21 @@ export function buildSdkOptions(job, deps) {
     abortController: deps.abortController,
   };
 
-  if (rung === 'shadow') {
-    const web = input.web_search === true;
-    const builtins = SHADOW_BUILTIN_TOOLS.filter((t) => web || t !== 'WebSearch');
-    return {
+  const t = toolsFor(rung, job);
+  if (WORKER_RUNGS.includes(rung) && t.builtins.length) {
+    const out = {
       ...opts,
       cwd: input.sample_dir,
-      tools: builtins,
-      allowedTools: [...builtins, ...DB_READ_TOOLS, STRUCTURED_OUTPUT_TOOL],
+      tools: [...t.builtins],
+      allowedTools: [...t.allowed],
       disallowedTools: [...SHADOW_DISALLOWED_TOOLS],
-      mcpServers: { highsignal: deps.buildMcpServer() },
     };
+    // Only the applicant reviewer has a server. The action tool exists on it only at copilot and
+    // up; at Shadow it is not built at all, which is stronger than any deny rule.
+    if (t.mcp.length || t.actions.length) {
+      out.mcpServers = { highsignal: deps.buildMcpServer({ withActions: t.actions.length > 0 }) };
+    }
+    return out;
   }
 
   // Rung 'none': no built-in tools, no MCP servers. The cwd is a neutral folder so nothing in
@@ -153,7 +160,7 @@ export function buildSdkOptions(job, deps) {
     ...opts,
     cwd: os.tmpdir(),
     tools: [],
-    allowedTools: [STRUCTURED_OUTPUT_TOOL],
+    allowedTools: [...t.allowed],
     disallowedTools: [...SHADOW_DISALLOWED_TOOLS],
   };
 }
@@ -182,6 +189,9 @@ export function checkAnswer(job, candidate) {
   let c = candidate;
   if (job.purpose === 'applicant_review') {
     c = normalizeApplicantPage(c);
+  }
+  if (job.purpose === 'chief_loadmap') {
+    c = normalizeLoadMapDraft(c, job.input?.existing);
   }
   const v = validate(job.purpose, c);
   if (v.ok && job.purpose === 'applicant_review' && v.value.applicant_id !== job.input?.applicant_id) {
@@ -317,12 +327,12 @@ export function mergeDenials(denials, decisions, policy, onTool) {
 }
 
 async function runReal(job, ctx) {
-  const { policy, onTool, abortController } = ctx;
-  if (policy.rung === 'shadow' && !policy.cwd) {
+  const { policy, onTool, abortController, requestAction } = ctx;
+  if (WORKER_RUNGS.includes(policy.rung) && !policy.cwd) {
     // Without it Claude Code would start in this process's folder (the Nightshift project).
     return {
       ok: false, structured: null, text: '', usage: zeroUsage(), api_key_source: null,
-      error: { code: 'sdk', message: 'The High Signal project folder is not set. sample_dir must be an absolute path.' },
+      error: { code: 'sdk', message: 'The folder this agent may read is not set. sample_dir must be an absolute path.' },
     };
   }
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
@@ -342,7 +352,9 @@ async function runReal(job, ctx) {
     env: process.env,
     allowApiKey,
     abortController,
-    buildMcpServer: () => buildHighsignalServer(sdk),
+    buildMcpServer: ({ withActions } = {}) => buildHighsignalServer(sdk, {
+      requestMarkReviewed: withActions ? requestAction : null,
+    }),
     stderr: (d) => { stderrTail = (stderrTail + String(d)).slice(-4000); },
   });
 
@@ -398,7 +410,9 @@ async function runReal(job, ctx) {
 async function runSim(job, ctx) {
   const { runSimulated } = await import('./simulate.js');
   const t0 = Date.now();
-  const r = await runSimulated(job, { policy: ctx.policy, onTool: ctx.onTool, signal: ctx.abortController.signal });
+  const r = await runSimulated(job, {
+    policy: ctx.policy, onTool: ctx.onTool, signal: ctx.abortController.signal, requestAction: ctx.requestAction,
+  });
   const usage = { ...zeroUsage(), model: 'simulated', num_turns: r.num_turns || 0, duration_ms: Date.now() - t0 };
   if (r.error) return { ok: false, structured: null, text: r.text || '', error: r.error, usage, api_key_source: null };
   const v = checkAnswer(job, r.structured);
@@ -416,18 +430,26 @@ export async function executeJob(job, send, { abortController = new AbortControl
   const t0 = Date.now();
   const simulated = process.env.NIGHTSHIFT_SIMULATE === '1';
   const toolCalls = [];
+  const actions = [];
   const onTool = (evt) => {
     toolCalls.push(evt);
     try { send({ type: 'tool', ...evt }); } catch { /* parent gone */ }
   };
   let out;
+  let rung = 'none';
   try {
     if (!job || typeof job !== 'object' || !PURPOSES.has(job.purpose)) {
       throw Object.assign(new Error(`Unknown purpose ${String(job && job.purpose)}.`), { code: 'sdk' });
     }
     try { send({ type: 'started' }); } catch { /* parent gone */ }
-    const policy = policyFor(effectiveRung(job), job, { realpath: (p) => fs.realpathSync.native(p) });
-    const ctx = { policy, onTool, abortController };
+    rung = effectiveRung(job);
+    const policy = policyFor(rung, job, { realpath: (p) => fs.realpathSync.native(p) });
+    // The action handler exists only when the rung allows the action. It records the request
+    // for this result and tells the parent; it never performs anything.
+    const requestAction = policy.action_tools.includes(ACTIONS.mark_reviewed.tool)
+      ? makeMarkReviewedHandler({ applicantId: policy.applicant_id, record: (a) => actions.push(a), send })
+      : null;
+    const ctx = { policy, onTool, abortController, requestAction };
     out = simulated ? await runSim(job, ctx) : await runReal(job, ctx);
   } catch (err) {
     out = {
@@ -447,6 +469,8 @@ export async function executeJob(job, send, { abortController = new AbortControl
     error: out.ok ? null : out.error,
     usage,
     tool_calls: toolCalls,
+    // Requests only count when the page they belong to came back. A failed run asks for nothing.
+    actions: out.ok === true ? filterActions(actions, job, { rungAllows: (a) => ACTIONS[a]?.rungs.includes(rung) && ACTIONS[a]?.purposes.includes(job.purpose) }) : [],
     api_key_source: simulated ? null : (out.api_key_source ?? null),
   };
 }
@@ -485,7 +509,7 @@ if (isMain() && typeof process.send === 'function') {
     sendResult({
       ok: false, run_id: null, simulated: process.env.NIGHTSHIFT_SIMULATE === '1', structured: null, text: '',
       error: { code: 'crashed', message: `The agent process hit an unexpected error: ${String((err && err.message) || err).slice(0, 300)}` },
-      usage: zeroUsage(), tool_calls: [], api_key_source: null,
+      usage: zeroUsage(), tool_calls: [], actions: [], api_key_source: null,
     });
   };
   process.on('uncaughtException', crash);

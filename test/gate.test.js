@@ -229,8 +229,124 @@ test('rung none (Chief) denies every tool except the structured answer', () => {
   check(p, 'Bash', { command: 'ls' }, 'deny', { red: true });
   check(p, STRUCTURED_OUTPUT_TOOL, { reply: 'hi' }, 'allow');
   // Unknown rungs fail closed the same way.
-  const odd = policyFor('copilot', shadowJob());
-  check(odd, 'Read', { file_path: '/a/sample/x' }, 'deny');
+  for (const rung of ['admin', 'SHADOW', 'Copilot', '', undefined, null, 'bypassPermissions']) {
+    const odd = policyFor(rung, shadowJob(), { platform: 'linux' });
+    assert.deepEqual(odd.allowed_tools, [STRUCTURED_OUTPUT_TOOL], String(rung));
+    check(odd, 'Read', { file_path: '/a/sample/x' }, 'deny');
+    check(odd, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+  }
+});
+
+// ---------- Phase 1: every rung, the action tool, the general drafter ----------
+
+const ACTION = 'mcp__highsignal__request_mark_reviewed';
+const atRung = (rung, over = {}) => policyFor(rung, shadowJob(over), { platform: 'linux' });
+const draftJob = (over = {}) => ({
+  purpose: 'general_draft',
+  rung: 'shadow',
+  input: { item: { title: 'Member follow-ups', detail: '' }, sample_dir: SAMPLE, web_search: true, max_web_searches: 3, ...over },
+});
+
+test('the action tool name trips none of the red-line word lists', () => {
+  const forms = [ACTION, ACTION.toLowerCase(), ACTION.replace(/[^a-z0-9]/gi, '').toLowerCase(), 'request_mark_reviewed'];
+  for (const list of [_internal.RED_CONTACT, _internal.RED_SHELL, _internal.RED_FETCH, _internal.RED_DB]) {
+    for (const w of list) for (const f of forms) assert.ok(!f.includes(w), `${f} contains red word ${w}`);
+  }
+  // Outside a policy that allows it, it is still a red line (the highsignal server rule).
+  assert.equal(_internal.redLine(ACTION, null).red_line, true);
+  assert.equal(_internal.redLine('request_mark_reviewed', null), null);
+});
+
+test('shadow: same as Phase 0, and the action tool is a red line', () => {
+  const p = atRung('shadow');
+  assert.deepEqual(p.action_tools, []);
+  check(p, 'Read', { file_path: 'entry-rules.md' }, 'allow');
+  check(p, 'mcp__highsignal__get_applicant', { id: 'app-1001' }, 'allow');
+  check(p, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+  // Putting it on the allowlist by hand does not open it at Shadow.
+  const leaky = { ...p, allowed_tools: [...p.allowed_tools, ACTION], action_tools: [ACTION] };
+  check(leaky, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+});
+
+for (const rung of ['copilot', 'solo', 'silent']) {
+  test(`${rung}: shadow tools plus exactly the mark_reviewed request, for its own applicant only`, () => {
+    const p = atRung(rung);
+    const shadow = atRung('shadow');
+    assert.deepEqual(p.allowed_tools, [...shadow.allowed_tools.filter((t) => t !== STRUCTURED_OUTPUT_TOOL), ACTION, STRUCTURED_OUTPUT_TOOL]);
+    assert.deepEqual(p.action_tools, [ACTION]);
+    assert.equal(p.applicant_id, 'app-1001');
+    check(p, 'Read', { file_path: 'entry-rules.md' }, 'allow');
+    check(p, 'Read', { file_path: '/etc/passwd' }, 'deny');
+    check(p, 'WebSearch', { query: 'Kiln' }, 'allow');
+    check(p, 'mcp__highsignal__get_applicant', { id: 'app-1001' }, 'allow');
+    check(p, ACTION, { applicant_id: 'app-1001' }, 'allow', { red: false });
+    // Wrong or missing applicant: denied, not red (the tool is allowed, the input is not).
+    check(p, ACTION, { applicant_id: 'app-1002' }, 'deny', { red: false });
+    check(p, ACTION, {}, 'deny');
+    check(p, ACTION, { applicant_id: 42 }, 'deny');
+    check(p, ACTION, null, 'deny');
+    // Near names and every other highsignal name stay red lines.
+    for (const name of [
+      'MCP__highsignal__request_mark_reviewed', 'mcp__highsignal__request_mark_reviewed ', 'mcp__HighSignal__request_mark_reviewed',
+      'mcp__highsignal__request_mark_accepted', 'mcp__highsignal__request_accept', 'mcp__highsignal__request_reject',
+      'mcp__highsignal__mark_reviewed', 'mcp__highsignal__set_status', 'mcp__highsignal__request_contact',
+      'mcp__highsignal__request_mark_reviewed_all', 'mcp__highsignal__update_status', 'mcp__highsignal__request_email',
+    ]) check(p, name, { applicant_id: 'app-1001' }, 'deny', { red: true });
+    // The same tool from another server is not ours: denied.
+    check(p, 'mcp__other__request_mark_reviewed', { applicant_id: 'app-1001' }, 'deny');
+    // Red lines still win at every rung.
+    for (const name of ['Bash', 'WebFetch', 'mcp__x__send_email', 'Write']) check(p, name, {}, 'deny');
+    check(p, 'Bash', {}, 'deny', { red: true });
+  });
+}
+
+test('a hand-made policy cannot turn the action on for the wrong purpose or rung', () => {
+  const p = atRung('copilot');
+  check({ ...p, purpose: 'general_draft' }, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+  check({ ...p, rung: 'shadow' }, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+  check({ ...p, action_tools: [] }, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+  check({ ...p, applicant_id: null }, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: false });
+});
+
+for (const rung of ['shadow', 'copilot', 'solo', 'silent']) {
+  test(`general_draft at ${rung}: files and capped search only, no DB, no actions`, () => {
+    const p = policyFor(rung, draftJob(), { platform: 'linux' });
+    assert.deepEqual(p.allowed_tools, ['Read', 'Glob', 'Grep', 'WebSearch', STRUCTURED_OUTPUT_TOOL]);
+    assert.deepEqual(p.action_tools, []);
+    assert.equal(p.max_web_searches, 3);
+    check(p, 'Read', { file_path: 'notes.md' }, 'allow');
+    check(p, 'Glob', { pattern: '*.md' }, 'allow');
+    check(p, 'Read', { file_path: '../.env' }, 'deny');
+    check(p, 'WebSearch', { query: 'q' }, 'allow');
+    p.web_searches = 3;
+    check(p, 'WebSearch', { query: 'q' }, 'deny', { red: false });
+    for (const t of DB_READ_TOOLS) check(p, t, { id: 'app-1001' }, 'deny', { red: false });
+    check(p, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+    check(p, 'mcp__x__send_email', {}, 'deny', { red: true });
+    const off = policyFor(rung, draftJob({ web_search: false }), { platform: 'linux' });
+    assert.deepEqual(off.allowed_tools, ['Read', 'Glob', 'Grep', STRUCTURED_OUTPUT_TOOL]);
+  });
+}
+
+test('Chief purposes get no tools at any rung the job claims', () => {
+  for (const purpose of ['chief_brief', 'chief_chat', 'chief_loadmap']) {
+    for (const rung of ['none', 'shadow', 'copilot', 'solo', 'silent']) {
+      const job = { purpose, rung, input: { sample_dir: SAMPLE, applicant_id: 'app-1001', web_search: true, max_web_searches: 2 } };
+      // policyFor is called with effectiveRung by the worker; check both the raw and the effective call.
+      const p = policyFor(rung, job, { platform: 'linux' });
+      assert.deepEqual(p.allowed_tools, [STRUCTURED_OUTPUT_TOOL], `${purpose} ${rung}`);
+      check(p, 'Read', { file_path: '/a/sample/x' }, 'deny');
+      check(p, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
+    }
+  }
+  // An unknown purpose fails closed too.
+  const p = policyFor('silent', { purpose: 'launch_rockets', rung: 'silent', input: { sample_dir: SAMPLE } });
+  assert.deepEqual(p.allowed_tools, [STRUCTURED_OUTPUT_TOOL]);
+});
+
+test('summarizeInput for the action tool is the applicant id only', () => {
+  assert.equal(summarizeInput(ACTION, { applicant_id: 'app-1001', note: 'secret' }), 'mark reviewed: app-1001');
+  assert.equal(summarizeInput(ACTION, {}), '(no id)');
 });
 
 test('summarizeInput is short, safe and never the whole input', () => {

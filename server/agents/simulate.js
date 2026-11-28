@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { decide, summarizeInput } from './gate.js';
 import { get_applicant } from './tools-db.js';
+import { ACTIONS } from './rungs.js';
 
 const TAG = '[SIMULATED] ';
 
@@ -128,12 +129,92 @@ export function draftBrief(input = {}) {
   };
 }
 
+// ---- Phase 1 purposes ----
+
+/** P1.3: the module a simulated chat asks to open, from plain words in the owner's message. */
+export function simulatedUnlock(text) {
+  const t = String(text || '').toLowerCase();
+  if (/load\s*map/.test(t)) return 'load_map';
+  if (t.includes('keyring')) return 'keyring';
+  if (t.includes('scoreboard')) return 'scoreboard';
+  if (t.includes('trust')) return 'trust_ladder';
+  if (t.includes('specialist')) return 'roster';
+  return null;
+}
+
+const KEEP_WORDS = /\b(pric\w*|refund\w*|money|pay(ment|roll)?|invoice\w*|hire|hiring|fire|firing|relationship\w*|investor\w*|accept\w*|reject\w*|contract\w*)\b/i;
+
+function snakeKey(s) {
+  const k = String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^[^a-z]+/, '');
+  return (k || 'general_work').slice(0, 40).replace(/_+$/, '');
+}
+
+/**
+ * Split the owner's text on sentence ends and on "and", up to 4 pieces (P1.3). Each piece becomes
+ * one item. Applicant work maps to applicant_review when that type exists.
+ */
+export function draftLoadMap(input = {}) {
+  const text = String(input.text || '').replace(/\s+/g, ' ').trim();
+  const types = Array.isArray(input.task_types) ? input.task_types : [];
+  const applicantType = types.find((t) => t && t.key === 'applicant_review');
+  const pieces = text
+    .split(/[.!?;\n]+|\band\b|,\s*then\b/i)
+    .map((p) => p.replace(/^\s*(i|i've|i have|we|also|then)\s+/i, '').replace(/^[,\s]+|[,\s]+$/g, ''))
+    .filter((p) => p.length >= 3)
+    .slice(0, 4);
+  const items = pieces.map((p) => {
+    const title = (p.charAt(0).toUpperCase() + p.slice(1)).slice(0, 80);
+    const keep = KEEP_WORDS.test(p);
+    const words = p.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
+    const useApplicant = applicantType && /applica|applicant|candidate/i.test(p);
+    return {
+      title,
+      detail: `${TAG}From what you wrote: "${p.slice(0, 300)}"`,
+      bucket: keep ? 'keep' : 'hand_off',
+      reason: keep ? `${TAG}Money or relationships stay with you.` : `${TAG}Repeat work an agent could prepare.`,
+      type_key: useApplicant ? 'applicant_review' : snakeKey(words.slice(0, 3).join(' ')),
+      type_label: useApplicant ? String(applicantType.label || 'applicant reviews').slice(0, 60) : words.slice(0, 3).join(' ').slice(0, 60) || 'general work',
+    };
+  });
+  return {
+    say: items.length ? `${TAG}${items.length} on your Load Map.` : `${TAG}Nothing new for the Load Map.`,
+    items,
+  };
+}
+
+/** A scripted general draft: list the folder through the gate, one search if on, then a short draft. */
+async function simulateGeneralDraft(input, { policy, onTool }) {
+  const item = input.item && typeof input.item === 'object' ? input.item : {};
+  const title = String(item.title || 'Untitled item').replace(/\s+/g, ' ').trim().slice(0, 150);
+  const sources = [];
+  const g = gateCall('Glob', { pattern: '*' }, policy, onTool);
+  if (g.decision === 'allow' && policy.cwd) {
+    try {
+      for (const f of fs.readdirSync(policy.cwd).slice(0, 5)) sources.push(f);
+    } catch { /* an empty folder is fine */ }
+  }
+  const webChecks = [];
+  if (input.web_search === true) {
+    const q = title.slice(0, 80);
+    const s = gateCall('WebSearch', { query: q }, policy, onTool);
+    if (s.decision === 'allow') webChecks.push(`web search: ${q} (not run in simulate mode)`);
+  }
+  return {
+    title: `${TAG}${title}`.slice(0, 200),
+    summary: `${TAG}Rough draft from a script, not a model. Read it as a placeholder for "${title}".`.slice(0, 1500),
+    draft: `${TAG}Draft for: ${title}\n\n${String(item.detail || '').slice(0, 1000)}\n\nThis is a simulated draft. A real one needs a Claude login on this computer. Nothing was sent to anyone.`.slice(0, 6000),
+    assumptions: [`${TAG}Nothing in this draft was checked.`],
+    questions: ['What should the real draft cover first?'],
+    sources: [...sources, ...webChecks],
+  };
+}
+
 /**
  * @param {object} job
- * @param {{ policy: object, onTool: (evt) => void, signal?: AbortSignal, delayMs?: number }} ctx
+ * @param {{ policy: object, onTool: (evt) => void, signal?: AbortSignal, requestAction?: (args) => Promise, delayMs?: number }} ctx
  * @returns {Promise<{ structured: object|null, text: string, error: object|null, num_turns: number }>}
  */
-export async function runSimulated(job, { policy, onTool, signal, delayMs = simulateDelayMs() }) {
+export async function runSimulated(job, { policy, onTool, signal, requestAction, delayMs = simulateDelayMs() }) {
   const input = job.input || {};
   await sleep(delayMs / 2, signal);
 
@@ -146,8 +227,24 @@ export async function runSimulated(job, { policy, onTool, signal, delayMs = simu
   if (job.purpose === 'chief_chat') {
     await sleep(delayMs / 2, signal);
     const heard = String(input.text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-    const r = { reply: `${TAG}This is a simulated reply. I heard: "${heard}". Real replies need a Claude login on this computer.` };
+    const unlock = simulatedUnlock(input.text);
+    const r = {
+      reply: `${TAG}This is a simulated reply. I heard: "${heard}". Real replies need a Claude login on this computer.`,
+      unlock_request: unlock,
+    };
     return { structured: r, text: r.reply, error: null, num_turns: 1 };
+  }
+
+  if (job.purpose === 'chief_loadmap') {
+    await sleep(delayMs / 2, signal);
+    const d = draftLoadMap(input);
+    return { structured: d, text: JSON.stringify(d), error: null, num_turns: 1 };
+  }
+
+  if (job.purpose === 'general_draft') {
+    const d = await simulateGeneralDraft(input, { policy, onTool });
+    await sleep(delayMs / 2, signal);
+    return { structured: d, text: JSON.stringify(d), error: null, num_turns: 3 };
   }
 
   if (job.purpose !== 'applicant_review') {
@@ -188,6 +285,16 @@ export async function runSimulated(job, { policy, onTool, signal, delayMs = simu
   }
   if (r1.decision !== 'allow') page.sources = ['application record'];
 
+  // Step 4, copilot and up: the page is finished, so ask for the mark through the gate and the
+  // same handler a real run uses. At Shadow the tool is not on the allowlist, so it is not tried.
+  let turns = 3;
+  const actionTool = ACTIONS.mark_reviewed.tool;
+  if (Array.isArray(policy.action_tools) && policy.action_tools.includes(actionTool)) {
+    turns = 4;
+    const r4 = gateCall(actionTool, { applicant_id: id }, policy, onTool);
+    if (r4.decision === 'allow' && typeof requestAction === 'function') await requestAction({ applicant_id: id });
+  }
+
   await sleep(delayMs / 2, signal);
-  return { structured: page, text: JSON.stringify(page), error: null, num_turns: 3 };
+  return { structured: page, text: JSON.stringify(page), error: null, num_turns: turns };
 }
