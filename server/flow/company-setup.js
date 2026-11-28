@@ -132,6 +132,8 @@ export function parseSetupCompany(raw, opts) {
 /** PATCH /api/company body. -> only the fields that were sent. */
 export function parseCompanyPatch(body, opts) {
   const out = {};
+  // M.2: the current company can be renamed. The template stays as it was made.
+  if (body.name !== undefined) out.name = str(body, 'name', { max: NAME_MAX, singleLine: true });
   if (body.description !== undefined) out.description = parseDescription(body) ?? '';
   if (body.red_lines !== undefined) {
     const lines = parseRedLines(body.red_lines) ?? [];

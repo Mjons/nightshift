@@ -8,12 +8,63 @@ import { logEvent } from '../events/log.js';
 
 const runner = (client) => (client ? client.query.bind(client) : query);
 
-/** Phase 0 has one company, picked by the slug in config. */
-export async function getCompany(client) {
-  const { rows } = await runner(client)('select * from company where slug = $1', [config.company_slug]);
+/**
+ * The company row the first migration seeded (the slug in config, else the oldest row). Only
+ * first-run setup uses it, and State without a session before any owner exists. Everything else
+ * finds the company from the session (M.1): there is no longer one "the" company.
+ */
+export async function seededCompany(client) {
+  const run = runner(client);
+  let { rows } = await run('select * from company where slug = $1', [config.company_slug]);
+  if (!rows[0]) ({ rows } = await run('select * from company order by created_at, id limit 1'));
   if (!rows[0]) throw new Error('Company not found. Run "npm run setup".');
   return rows[0];
 }
+
+/** Old name, kept only so older tests that set up the seeded company keep working. Server code must not use it. */
+export const getCompany = seededCompany;
+
+/** The one owner login (M.1), or null before setup. */
+export async function getAccount(client) {
+  const { rows } = await runner(client)('select * from owner_account order by created_at limit 1');
+  return rows[0] || null;
+}
+
+/** Companies that are not archived, oldest first. */
+export async function activeCompanies(client) {
+  const { rows } = await runner(client)(
+    'select * from company where archived_at is null order by created_at, id');
+  return rows;
+}
+
+/** Read fresh from the database: a company object handed around can be older than an archive. */
+export async function isArchived(companyId, client) {
+  if (!companyId) return false;
+  const { rows } = await runner(client)('select archived_at from company where id = $1', [companyId]);
+  return Boolean(rows[0]?.archived_at);
+}
+
+/**
+ * The company a sign-in opens (M.1): the last one used if it is still active, else the oldest
+ * active company that has this account's owner in it. -> { company, member } or null.
+ */
+export async function openingCompany(accountId, client) {
+  const run = runner(client);
+  const { rows } = await run(
+    `select c.*, m.id as owner_member_id
+       from company c join member m on m.company_id = c.id and m.role = 'owner' and m.account_id = $1
+      where c.archived_at is null
+      order by (c.id = (select last_company_id from owner_account where id = $1)) desc, c.created_at, c.id
+      limit 1`, [accountId]);
+  return rows[0] || null;
+}
+
+/** The High Signal sample's own red lines, as the first migration seeds them. */
+export const HIGH_SIGNAL_RED_LINES = Object.freeze([
+  'No agent accepts an applicant.',
+  'No agent rejects an applicant.',
+  'No agent contacts an applicant.',
+]);
 
 export async function getCompanyById(id, client) {
   const { rows } = await runner(client)('select * from company where id = $1', [id]);

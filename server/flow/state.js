@@ -1,20 +1,24 @@
 // The stage is derived from the data every time, never stored, so it cannot drift from reality.
 import { query } from '../db/pool.js';
 import { config } from '../config.js';
-import { getCompany, getAgents, getOwner } from './company.js';
-import { companySpend } from './spend.js';
+import { seededCompany, getAccount, getCompanyById, openingCompany, getAgents, getOwner } from './company.js';
+import { companySpend, totalSpend } from './spend.js';
 import { chatPending } from './chat.js';
 import { simulateMode } from './runs.js';
 import { ACTIVE_STATES } from './brief.js';
 import { phase1State } from './phase1-state.js';
 import { companyShape } from './company-setup.js';
 import { claudeState } from './claude.js';
+import { accountState } from './companies.js';
 
-/** -> { stage, activeBrief } for a company and the request's session (or null). */
+/**
+ * -> { stage, activeBrief } for a company and the request's session (or null).
+ * Without a session: `setup` until the owner login exists, then `login` (M.1).
+ */
 export async function computeStage(companyId, session) {
+  if (!session) return { stage: (await getAccount()) ? 'login' : 'setup', activeBrief: null };
   const owner = await getOwner(companyId);
   if (!owner) return { stage: 'setup', activeBrief: null };
-  if (!session) return { stage: 'login', activeBrief: null };
   const { chief } = await getAgents(companyId);
   if (!chief?.name) return { stage: 'name_chief', activeBrief: null };
   const { rows: [brief] } = await query(
@@ -50,17 +54,28 @@ function authInfo(source) {
   return { api_key_source: source || null, warning };
 }
 
+/**
+ * Without a session, the company the login page names: the one a sign-in would open (the last
+ * one used, else the oldest active), else the seeded row before setup. Nothing private is shown.
+ */
+async function publicCompany() {
+  const account = await getAccount();
+  const opening = account ? await openingCompany(account.id) : null;
+  return opening || seededCompany();
+}
+
 /** Full State for a signed-in owner, or the short form without a session. */
 export async function buildState(rawSession) {
-  const company = await getCompany();
-  // A session from another company (not possible in Phase 0, but cheap to rule out) counts as none.
-  const session = rawSession && rawSession.company_id === company.id ? rawSession : null;
+  // M.1: the session's company is the current one.
+  let company = rawSession ? await getCompanyById(rawSession.company_id) : null;
+  const session = company ? rawSession : null;
+  if (!company) company = await publicCompany();
   const { stage, activeBrief } = await computeStage(company.id, session);
   const simulate = simulateMode(company);
   if (!session) return { stage, simulate, company: { name: company.name } };
 
   const cid = company.id;
-  const [{ chief, worker }, latest, modules, delivered, inbox, keySource, spend] = await Promise.all([
+  const [{ chief, worker }, latest, modules, delivered, inbox, keySource, spend, total, acct] = await Promise.all([
     getAgents(cid),
     query(`select * from brief where company_id = $1 and state <> 'discarded' order by created_at desc limit 1`, [cid]),
     query('select module, status from module_state where company_id = $1', [cid]),
@@ -69,6 +84,8 @@ export async function buildState(rawSession) {
     query(`select details->>'api_key_source' as s from event
             where company_id = $1 and kind = 'agent.run.finished' order by id desc limit 1`, [cid]),
     companySpend(company),
+    totalSpend(company),
+    accountState(session),
   ]);
   const brief = latest.rows[0] || null;
   // Counts follow the brief the stage follows; a failed draft has no tasks anyway.
@@ -98,9 +115,12 @@ export async function buildState(rawSession) {
     tasks: t,
     inbox_open: inbox.rows[0].n,
     chat_pending: chatPending(cid),
-    spend,
+    spend: { ...spend, ...total },
     auth: authInfo(keySource.rows[0]?.s),
     claude: await claudeState(company),
+    // M.6: the owner login and the other companies, so the avatar can show a dot.
+    account: acct.account,
+    companies: acct.companies,
   };
   // Phase 1 slices (day, offer, Load Map, agents, Keyring, score, boss) and every module's status.
   return { ...base, ...(await phase1State(company, session, base)) };

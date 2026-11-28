@@ -1,13 +1,14 @@
 // Startup recovery. A crash can leave a task marked running and an agent marked busy;
 // neither is true after a restart, so both are put back before the queue resumes.
+// Every company is put right; only active (not archived) companies resume work (M.3).
 import { query, tx } from '../db/pool.js';
-import { config, agentConfig } from '../config.js';
-import { getCompany, getAgents } from './company.js';
+import { agentConfig } from '../config.js';
+import { getAgents } from './company.js';
 import { checkSpend } from './spend.js';
 import { kickQueue } from './queue.js';
+import { spendCapsJson } from './companies.js';
 
-export async function recover() {
-  const company = await getCompany();
+async function recoverCompany(company) {
   await tx(async (client) => {
     await client.query(
       `update task set state = 'queued', started_at = null where company_id = $1 and state = 'running'`, [company.id]);
@@ -23,21 +24,27 @@ export async function recover() {
           [a.id, c.model ?? null, c.daily_cap_usd ?? null]);
       }
     }
-    await client.query(`update company set spend_caps = $2 where id = $1`, [company.id, JSON.stringify({
-      daily_cap_usd: config.spend?.company_daily_cap_usd,
-      per_run_max_usd: config.spend?.per_run_max_usd,
-      raise_step_usd: config.spend?.raise_step_usd,
-    })]);
+    await client.query(`update company set spend_caps = $2 where id = $1`, [company.id, spendCapsJson()]);
   });
+  if (company.archived_at) return false;
 
   // Resume only if a run would actually be allowed; otherwise the first task would just be
   // refused again and log another cap hit.
   const { worker } = await getAgents(company.id);
   const check = worker ? await checkSpend(company, worker) : { blocked: true };
-  if (check.blocked) return { resumed: false };
+  if (check.blocked) return false;
   // Tasks parked by yesterday's cap get a fresh day's budget.
   await query(`update task set state = 'queued' where company_id = $1 and state = 'blocked'`, [company.id]);
   const { rows } = await query(`select 1 from task where company_id = $1 and state = 'queued' limit 1`, [company.id]);
   if (rows.length) kickQueue(company.id);
-  return { resumed: rows.length > 0 };
+  return rows.length > 0;
+}
+
+export async function recover() {
+  const { rows: companies } = await query('select * from company order by created_at, id');
+  let resumed = false;
+  for (const company of companies) {
+    if (await recoverCompany(company)) resumed = true;
+  }
+  return { resumed };
 }

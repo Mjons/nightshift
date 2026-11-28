@@ -75,7 +75,8 @@ async function tickCompany(company) {
 }
 
 async function runTick() {
-  const { rows } = await query('select * from company order by created_at');
+  // M.3: archived companies do nothing: no day, no feed, no polls, no grant expiry, no offers.
+  const { rows } = await query('select * from company where archived_at is null order by created_at');
   for (const company of rows) await tickCompany(company);
 }
 
@@ -109,7 +110,7 @@ function scheduleEvaluate(companyId) {
   clearTimeout(timers.get(companyId));
   const t = setTimeout(async () => {
     timers.delete(companyId);
-    const { rows: [company] } = await query('select * from company where id = $1', [companyId])
+    const { rows: [company] } = await query('select * from company where id = $1 and archived_at is null', [companyId])
       .catch((err) => { logError('guide', err); return { rows: [] }; });
     if (company) await step('guide', () => hooks.evaluate(company));
   }, DEBOUNCE_MS);

@@ -122,10 +122,51 @@ async function resolveDraft(client, { companyId, memberId, item, action, edited_
   return null;
 }
 
-async function resolveSpendCap(client, { companyId, memberId, action }) {
+async function resolveSpendCap(client, { companyId, memberId, item, action }) {
   if (action === 'wait') return null;
-  await raiseCap(client, { companyId, memberId });
-  return () => kickQueue(companyId);
+  const total = item.body?.scope === 'total';
+  // An item the total cap opened raises the total of all companies (M.4), once.
+  await raiseCap(client, { companyId, memberId, scope: total ? 'total' : null });
+  if (!total) return () => kickQueue(companyId);
+  // The same wall stopped the other companies: their open total items close too, and their
+  // paused work goes back in line, as if each had been raised. The total is raised only here.
+  const others = await resolveOtherTotalItems(client, { companyId, itemId: item.id });
+  return () => {
+    kickQueue(companyId);
+    for (const cid of others) kickQueue(cid);
+  };
+}
+
+/**
+ * Closes every other open scope 'total' spend-cap item, in companies other than this one (an
+ * archived one's queue stays still until it is restored).
+ * Each is resolved by that company's owner (the same account), logged in that company with
+ * { by: 'total_raise', from_company }, and its blocked tasks are queued again. -> company ids.
+ */
+async function resolveOtherTotalItems(client, { companyId, itemId }) {
+  const { rows: items } = await client.query(
+    `select n.id, n.company_id,
+            (select m.id from member m where m.company_id = n.company_id and m.role = 'owner' order by m.created_at limit 1) as owner_id
+       from needs_you n
+      where n.kind = 'spend_cap' and n.state = 'open' and n.body->>'scope' = 'total'
+        and n.company_id <> $1 and n.id <> $2
+      order by n.created_at, n.id
+      for update of n`, [companyId, itemId]);
+  const companies = [];
+  for (const it of items) {
+    await client.query(
+      `update needs_you set state = 'resolved', resolution = 'raise_cap', resolved_at = now(), resolved_by = $2 where id = $1`,
+      [it.id, it.owner_id]);
+    await logEvent({
+      company_id: it.company_id, actor_type: it.owner_id ? 'member' : 'system', actor_id: it.owner_id,
+      kind: 'needs_you.resolved', subject_type: 'needs_you', subject_id: it.id,
+      details: { kind: 'spend_cap', action: 'raise_cap', by: 'total_raise', from_company: companyId },
+    }, client);
+    await client.query(
+      `update task set state = 'queued', block_reason = null where company_id = $1 and state = 'blocked'`, [it.company_id]);
+    if (!companies.includes(it.company_id)) companies.push(it.company_id);
+  }
+  return companies;
 }
 
 async function resolveAgentError(client, { companyId, item, action }) {
