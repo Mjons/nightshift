@@ -1,4 +1,5 @@
-// Talking to Chief: naming it, answering its question, then free chat.
+// Talking to Chief: naming it, answering its first question, answering the daily question,
+// then free chat.
 import { Router } from 'express';
 import { tx } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
@@ -6,9 +7,10 @@ import { computeStage } from '../flow/state.js';
 import { postMessage } from '../flow/company.js';
 import { answerQuestion } from '../flow/brief.js';
 import { startChat, chatPending } from '../flow/chat.js';
+import { QUESTION, dailyQuestionOpen, answerDaily } from '../flow/daily.js';
 import { bodyObject, str, conflict } from './http.js';
 
-export const QUESTION = "What did you do yesterday that you shouldn't have?";
+export { QUESTION };
 export const namedLine = (name) => `${name}. Good. ${QUESTION}`;
 
 const CHAT_STAGES = new Set(['brief_review', 'working', 'results']);
@@ -45,6 +47,10 @@ export function chiefRouter() {
     const { stage } = await computeStage(cid, req.session);
     if (stage === 'ask') {
       await answerQuestion({ companyId: cid, memberId: mid, text });
+    } else if (stage !== 'name_chief' && await dailyQuestionOpen(cid)) {
+      // The daily answer does not wait on a brief being drafted; it only needs Chief free.
+      if (chatPending(cid)) throw conflict('busy', 'Chief is busy. Try again in a moment.');
+      await answerDaily({ companyId: cid, memberId: mid, text });
     } else if (stage === 'drafting' || (CHAT_STAGES.has(stage) && chatPending(cid))) {
       throw conflict('busy', 'Chief is busy. Try again in a moment.');
     } else if (CHAT_STAGES.has(stage)) {
