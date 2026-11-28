@@ -44,11 +44,11 @@ async function agentName(client, companyId, agentId) {
 const typeLabel = (tt, key) => (tt?.label || String(key || '').replace(/_/g, ' ')).toLowerCase();
 
 /** Tasks moved off the owner so far: each finished task counted once. */
-export async function tasksMovedOff(client, companyId, until) {
+export async function tasksMovedOff(client, companyId, until, since = new Date(0)) {
   const { rows } = await client.query(
     `select count(distinct subject_id)::int as n from event
-      where company_id = $1 and kind = 'task.finished' and actor_type = 'agent' and ts <= $2`,
-    [companyId, until]);
+      where company_id = $1 and kind = 'task.finished' and actor_type = 'agent' and ts <= $2 and ts > $3`,
+    [companyId, until, since]);
   return rows[0].n;
 }
 
@@ -125,7 +125,8 @@ export async function resolveSubject(client, { company, entry, match, now }) {
   }
 
   const vars = { ...base };
-  if (module === 'scoreboard') vars.count = await tasksMovedOff(client, cid, now);
+  // Same window as the Scoreboard panel (last 7 local days), so the offer and the panel agree.
+  if (module === 'scoreboard') vars.count = await tasksMovedOff(client, cid, now, new Date(now.getTime() - 7 * 86_400_000));
   return { subject: {}, subject_key: module, vars };
 }
 

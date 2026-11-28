@@ -18,7 +18,7 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 ### 3. Shadow rung uses `dontAsk` plus an allowlist, not `plan` mode
 - **What:** At Shadow the agent gets `permissionMode: 'dontAsk'`, a fixed tool list (Read, Glob, Grep, WebSearch, two read-only database tools), deny rules for Bash, Write, Edit, NotebookEdit, WebFetch, Agent and Task, and a `PreToolUse` hook that checks every call. The draft is the agent's final structured answer, which the server stores in Needs You. There is no write tool at Shadow.
 - **Why:** `plan` mode makes the agent produce a plan and ask to leave plan mode. We want a finished page. Anthropic's permissions docs recommend the allowlist plus `dontAsk` pairing for locked-down agents: anything off the list is refused without a prompt. The red lines still sit in the `PreToolUse` hook, which runs before every other permission step.
-- **Effect on the trust table:** Shadow = `dontAsk` + allowlist. Co-pilot stays as the handoff says (`default` mode, `canUseTool` posts to Needs You). `canUseTool` is not passed at Shadow because it would never be reached.
+- **Effect on the trust table:** Shadow = `dontAsk` + allowlist. `canUseTool` is not passed because it would never be reached. (Superseded for Co-pilot and up by decision 23: every rung keeps `dontAsk`, and outward actions are requests the server performs.)
 - **Undo:** `server/agents/rungs.js`.
 
 ### 4. WebFetch is denied at Shadow
@@ -154,3 +154,10 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 ### 33. Agents (Worker 3)
 - The playbook is chosen by purpose, so the answer format always matches. A failed run never carries actions. At Shadow the action tool does not exist at all.
 - Text from the owner, lessons and Load Map items has `<` and `>` swapped for look-alikes so it cannot close the tags that mark it as data.
+
+### 34. From the Phase 1 review
+- The Scoreboard offer counts the same 7-day window as the Scoreboard panel.
+- The boss report's "waited for you" lists everything still open in Needs You at the end, including items that were open when the owner left.
+- The sample feed starts on day 2. Day 1 keeps its six applicants.
+- A demotion posts one line from Chief saying why, and how to earn the rung back.
+- An agent appears on the map once it has produced any result.

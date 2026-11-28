@@ -53,11 +53,19 @@ export async function startDay(company) {
   });
 }
 
+async function pastDayOne(company, today) {
+  const { rows: [r] } = await query(
+    `select min(ts) as ts from event where company_id = $1 and kind = 'owner.created'`, [company.id]);
+  if (!r?.ts) return false;
+  return dayKey(safeZone(company.timezone), new Date(r.ts)) < today;
+}
+
 async function tickCompany(company) {
   const started = await step('day', () => startDay(company));
   if (started) {
     await step('daily question', () => hooks.askDailyQuestion(company));
-    await step('sample feed', () => hooks.feedSample(company));
+    // Day 1 is the Phase 0 sitting with its six applicants; the feed starts on day 2.
+    if (await pastDayOne(company, started)) await step('sample feed', () => hooks.feedSample(company));
   }
   await step('standing briefs', () => hooks.pollStanding(company));
   await step('grants', () => hooks.expireGrants(company));

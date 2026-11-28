@@ -51,6 +51,7 @@ function visibleAgents(state, items) {
     (a) =>
       a.specialist ||
       a.status === 'running' ||
+      (a.tasks_done || 0) > 0 ||
       (a.rungs || []).some((r) => r.streak > 0 || (r.rung && r.rung !== 'shadow')) ||
       inboxNames.has(a.name) ||
       scored.has(a.id) ||
