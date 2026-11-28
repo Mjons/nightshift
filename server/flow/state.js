@@ -6,6 +6,7 @@ import { companySpend } from './spend.js';
 import { chatPending } from './chat.js';
 import { simulateMode } from './runs.js';
 import { ACTIVE_STATES } from './brief.js';
+import { phase1State } from './phase1-state.js';
 
 /** -> { stage, activeBrief } for a company and the request's session (or null). */
 export async function computeStage(companyId, session) {
@@ -81,14 +82,14 @@ export async function buildState(rawSession) {
   const mod = Object.fromEntries(modules.rows.map((m) => [m.module, m.status]));
   const unlocked = (m) => (mod[m] === 'unlocked' ? 'unlocked' : 'locked');
 
-  return {
+  const base = {
     stage,
     simulate,
     me: { id: session.member_id, name: session.member_name },
     company: { id: cid, name: company.name, red_lines: company.red_lines || [] },
     chief: agentShape(chief),
     worker: agentShape(worker),
-    modules: { briefs: unlocked('briefs'), needs_you: unlocked('needs_you'), load_map: 'locked' },
+    modules: { ...mod, briefs: unlocked('briefs'), needs_you: unlocked('needs_you') },
     show_load_map_card: delivered.rows.length > 0,
     brief: briefShape(brief),
     tasks: t,
@@ -97,4 +98,6 @@ export async function buildState(rawSession) {
     spend,
     auth: authInfo(keySource.rows[0]?.s),
   };
+  // Phase 1 slices (day, offer, Load Map, agents, Keyring, score, boss) and every module's status.
+  return { ...base, ...(await phase1State(company, session, base)) };
 }

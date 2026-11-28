@@ -17,6 +17,10 @@
     "applicant-review": {
       "model": "claude-sonnet-5-5",
       "daily_cap_usd": 5
+    },
+    "general-draft": {
+      "model": "claude-sonnet-5-5",
+      "daily_cap_usd": 5
     }
   },
   "applicant_review": {
@@ -25,5 +29,37 @@
     "web_search": true,
     "max_web_searches": 2
   },
-  "session_days": 14
+  "session_days": 14,
+  "general_draft": {
+    "max_turns": 12,
+    "web_search": true,
+    "max_web_searches": 3
+  },
+  "chief": {
+    "chat_max_sentences": 3
+  },
+  "trust": {
+    "promote_streak": 5,
+    "solo_sample_every": 5,
+    "rungs": [
+      "shadow",
+      "copilot",
+      "solo",
+      "silent"
+    ]
+  },
+  "keyring": {
+    "default_days": 7,
+    "max_days": 30
+  },
+  "boss": {
+    "afternoon_hours": 4
+  },
+  "sample_feed": {
+    "per_day": 2
+  },
+  "guide": {
+    "tick_seconds": 60,
+    "framework": "founder"
+  }
 }

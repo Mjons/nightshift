@@ -14,6 +14,7 @@
     "db:start": "node scripts/db-start.js",
     "db:stop": "node scripts/db-stop.js",
     "migrate": "node server/db/migrate.js",
+    "upgrade": "node scripts/upgrade.js",
     "build": "vite build --config client/vite.config.js",
     "dev:server": "node --watch server/index.js",
     "dev:client": "vite --config client/vite.config.js",

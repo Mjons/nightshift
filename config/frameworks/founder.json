@@ -1,16 +1,76 @@
 {
   "id": "founder",
-  "note": "Phase 0 ships this file but not the guide engine. Thresholds live here so they can be tuned without code.",
-  "limits": { "offers_per_day": 1, "snooze_days": 3 },
+  "note": "Thresholds and Chief's wording for the path. Tune here, not in code. Placeholders in say are filled by the guide engine.",
+  "limits": {
+    "offers_per_day": 1,
+    "snooze_days": 3
+  },
   "unlocks": [
-    { "module": "load_map",
-      "when": { "event": "brief.completed", "count": 1, "next_day": true },
-      "say": "I mapped everything that's still on you." },
-    { "module": "roster",
-      "when": { "event": "task.handed_off", "same": "type", "count": 5 },
-      "say": "That's {count} {type} tasks. Want a specialist?" },
-    { "module": "trust_ladder",
-      "when": { "event": "result.approved_untouched", "same": "agent+type", "streak": 5 },
-      "say": "{agent} is {streak} for {streak}. Promote to Solo?" }
+    {
+      "module": "load_map",
+      "kind": "unlock",
+      "title": "Load Map",
+      "hint": "Unlocks the day after your first brief is done.",
+      "when": {
+        "event": "brief.completed",
+        "count": 1,
+        "next_day": true
+      },
+      "say": "I mapped everything that's still on you.",
+      "cta": "Show me"
+    },
+    {
+      "module": "roster",
+      "kind": "specialist",
+      "title": "Roster",
+      "hint": "Unlocks when five handed-off tasks share a type.",
+      "when": {
+        "event": "task.handed_off",
+        "same": "type",
+        "count": 5
+      },
+      "say": "That's {count} {type} tasks. Want a specialist?",
+      "cta": "Name a specialist",
+      "repeat": true
+    },
+    {
+      "module": "trust_ladder",
+      "kind": "promote",
+      "title": "Trust Ladder",
+      "hint": "Unlocks when an agent gets five results in a row approved untouched.",
+      "when": {
+        "event": "result.approved_untouched",
+        "same": "agent+type",
+        "streak": 5
+      },
+      "say": "{agent} is {streak} for {streak}. Promote to {next_rung}?",
+      "cta": "Promote",
+      "repeat": true
+    },
+    {
+      "module": "keyring",
+      "kind": "access",
+      "title": "Keyring",
+      "hint": "Unlocks the first time a task is blocked on access.",
+      "when": {
+        "event": "task.blocked_on_access",
+        "count": 1
+      },
+      "say": "{agent} needs to {action_label}. {scope_label}, {days} days.",
+      "cta": "Grant",
+      "repeat": true
+    },
+    {
+      "module": "scoreboard",
+      "kind": "boss",
+      "title": "Scoreboard",
+      "hint": "Unlocks after seven days of activity.",
+      "when": {
+        "event": "day.active",
+        "distinct_days": 7
+      },
+      "say": "Week one: {count} tasks moved off you. Ready for one afternoon offline?",
+      "cta": "I'm in"
+    }
   ]
 }

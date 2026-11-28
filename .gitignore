@@ -6,3 +6,4 @@ client/dist/
 *.log
 .DS_Store
 *.bundle
+.devclock.json

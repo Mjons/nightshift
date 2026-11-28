@@ -310,3 +310,183 @@ Look (match exactly):
 | 4 Client | `client/*` |
 
 Interfaces between workers are sections 4, 5 and 7. Code against them, not against each other's drafts.
+
+---
+
+# Phase 1 contracts
+
+Everything above still holds unless this part changes it. Rules live in `AGENTS.md`. Phase 1 ships: guide engine and offers, the daily question and Load Map, a general Drafter and standing briefs, Roster (specialists), the Trust Ladder (all four rungs), Keyring, Scoreboard and the first boss. Not in Phase 1: coaches, invites, pods, morning brief, bigger bosses, Vacation Test, hosting.
+
+## P1.0 Already in place (lead)
+
+- `server/clock.js`: `now()`, `dayKey(timeZone, date?)` ('YYYY-MM-DD' local), `daysBetween(a, b)`, `advance(ms)`, `setOffset(ms)`, `offset()`, `devClockEnabled()`. **Every "today", "how long ago" or timestamp the guide, offers, bosses, load items, pending actions, grants and spend rely on comes from `clock.now()`, passed into SQL as a parameter. Never `now()` in SQL and never `new Date()` for those.** Plain bookkeeping columns with a DB default (`updated_at` on old tables) may stay as they are.
+- `logEvent` stamps `ts` from `clock.now()` (override with `e.ts`).
+- Migration `003_phase1.sql` (read it): `load_item`, `pending_action`, `boss`; new columns on `task_type`, `agent`, `brief`, `task`, `trust`, `module_state`, `offer`, `access_grant`, `needs_you`; a `general` task type and a `Drafter` worker (playbook `general-draft`) per company; the Phase 0 applicant brief marked `standing`.
+- `.env` gains `KEYRING_KEY` (64 hex chars) and `SAMPLE_STATUS_URL` (role `highsignal_status_writer`: SELECT (id, status) and UPDATE (status) on `applicant`, nothing else). `scripts/upgrade.js` adds both on every start. Dev: both are in this workspace's `.env`.
+- `config/nightshift.config.json`: `agents['general-draft']`, `general_draft`, `chief.chat_max_sentences`, `trust`, `keyring`, `boss`, `sample_feed`, `guide`.
+- `config/frameworks/founder.json`: the five Phase 1 unlocks with `title`, `hint`, `when`, `say`, `cta`, `repeat`.
+- `sample/highsignal/applicants.pool.json`: 16 invented applicants for the sample feed.
+- `server/guide/effects.js` maps a module to the handler that runs when its offer is accepted.
+- `server/flow/phase1-state.js` merges `guideState`, `workState`, `trustState` into State.
+- Stub files (one export each, listed in P1.9) so everything imports today. **Each owner replaces its stubs whole, keeping the export names and signatures.**
+- `app.js` mounts `guideRouter`, `devRouter`, `loadMapRouter`, `keyringRouter`. `server/index.js` calls `startTicker()` after listen and `stopTicker()` on stop.
+
+## P1.1 New event kinds (exact strings)
+
+| kind | actor | subject | details |
+| --- | --- | --- | --- |
+| `day.started` | system | | `{ day }` (dayKey). Once per company per local day, from the ticker. |
+| `offer.made` | agent (Chief) | offer | `{ module, kind, subject_key, say }` |
+| `offer.answered` | member | offer | `{ module, kind, answer, tweak }` (`answer`: accepted, tweaked, snoozed) |
+| `module.requested` | member | | `{ module, via: 'chat' }` (asked early) |
+| `chief.asked` | agent | | Phase 0 shape plus `{ daily: true, day }` for the daily question |
+| `owner.answered` | member | | Phase 0 shape plus `{ daily: true, day }` |
+| `loadmap.item_added` | member or agent | load_item | `{ title, bucket, source }` |
+| `loadmap.item_moved` | member | load_item | `{ from, to }` |
+| `loadmap.item_dropped` | member | load_item | |
+| `loadmap.item_handed_off` | member | load_item | `{ brief_id, type }` |
+| `agent.created` | member | agent | `{ name, type, specialist: true, from_agent_id }` |
+| `agent.renamed` | member | agent | `{ from, to }` |
+| `task.handed_off` | member, or system for standing briefs | task | Phase 0 shape `{ type, agent_id }`, plus `standing: true` when a standing brief picked it up. `type` is the task_type key. |
+| `task.blocked_on_access` | system | task | `{ agent_id, agent_name, type, action, action_label, scope_label, days }` |
+| `result.approved_untouched`, `result.approved_edited`, `result.sent_back` | member | task | Phase 0 shape `{ agent_id, type, note? }`. `type` is the task_type key. |
+| `result.shipped` | system | task | `{ agent_id, type, rung }` (Solo or Silent, not reviewed) |
+| `result.sampled` | system | task | `{ agent_id, type }` (Solo picked it for review) |
+| `trust.promoted` | member | agent | `{ type, from, to }` |
+| `trust.demoted` | system | agent | `{ type, from, to, reason }` |
+| `action.requested` | agent | task | `{ pending_action_id, action, summary }` |
+| `action.approved`, `action.declined` | member | task | `{ pending_action_id, action }` |
+| `action.executed` | system | task | `{ pending_action_id, action, grant_id }` |
+| `action.failed` | system | task | `{ pending_action_id, action, error }` |
+| `grant.created` | member | | `{ grant_id, agent_id, action, scope, days, expires_at }` |
+| `grant.expired`, `grant.revoked` | system / member | | `{ grant_id, action }` |
+| `sample.fed` | system | | `{ count, ids }` |
+| `boss.started` | member | | `{ boss_id, kind, ends_at }` |
+| `boss.ended` | system or member | | `{ boss_id, state, shipped, stalled, waited }` |
+
+"Activity" for `day.active` = any `member` event. `distinct_days` counts distinct local days (company timezone) that have one.
+
+## P1.2 Trust rungs, actions and the Keyring
+
+| Rung | Agent may | Review | Outward actions |
+| --- | --- | --- | --- |
+| shadow | read, draft | every result goes to Needs You (`draft_review`) | none: action tools are not given |
+| copilot | read, draft, **request** actions | every result goes to Needs You | each request waits: it rides on the result's `draft_review` item; approving the page approves its actions |
+| solo | same | 1 in `trust.solo_sample_every` results is sampled into Needs You, the rest ship (`result_state = 'shipped'`, task `done`) | run without asking, when a live grant covers them |
+| silent | same | none, all ship | run without asking, when a live grant covers them |
+
+- **Agents never hold credentials and never write.** An action tool only *asks*: it returns "requested" to the model and reports `{ action, params }` to the server. The server stores a `pending_action` row and performs it later with the Keyring grant. This replaces the handoff's "Co-pilot = default mode + canUseTool" (recorded in DECISIONS.md): the SDK stays at `dontAsk` + allowlist + PreToolUse hook at every rung.
+- Phase 1 has one action: `mark_reviewed` with params `{ applicant_id }`, tool name `mcp__highsignal__request_mark_reviewed`, only for task type `applicant_review`, only at copilot and above. Label: "mark applicants reviewed". Scope label: "Status only". It runs `update applicant set status = 'reviewed' where id = $1 and status = 'new'` through `SAMPLE_STATUS_URL`, decrypted from the grant. It never accepts, rejects or contacts anyone.
+- A grant: `access_grant` row, `action = 'mark_reviewed'`, `scope = 'Status only'`, `credential` = AES-256-GCM ciphertext of `SAMPLE_STATUS_URL` under `KEYRING_KEY`, stored as `v1:<iv hex>:<tag hex>:<data hex>`. Live = `revoked_at is null and expires_at > clock.now()`. Never returned by any API.
+- No live grant when an action must run (approved at copilot, or immediately at solo/silent): the pending action goes to `blocked`, the task's `block_reason = 'access'` (task stays `needs_you`/`done` as it was, the block is on the action), log `task.blocked_on_access` once per (agent, action) while blocked. The guide engine turns that into a Keyring offer. When the grant is created, blocked actions for that agent and action run.
+- Promotion: offer accepted -> rung up one, `streak = 0`, `promoted_at = now`, log `trust.promoted`. Demotion: `approve_edited` or `send_back` on that agent+type -> rung down one (not below shadow), `streak = 0`, log `trust.demoted` with `reason`. `approve` -> `streak + 1`. Lessons: `send_back` note, and a one-line summary of what changed on `approve_edited`, are pushed onto `agent.lessons` (keep the last 10 strings).
+
+## P1.3 Agents (Worker 3)
+
+Job changes:
+- `rung`: `'none' | 'shadow' | 'copilot' | 'solo' | 'silent'`. Chief is always `none`.
+- `purpose` adds `chief_loadmap` and `general_draft`.
+- New `input` fields: `lessons: string[]` (the agent's lessons, may be empty) on `applicant_review` and `general_draft`; `worker_name` on both.
+
+Inputs and outputs:
+- `chief_brief` input: Phase 0 shape, but `day_one_task` is now named `task: { key, label, description }`, plus `worker_name`, plus optional `item: { title, detail }` when the brief comes from a Load Map item. Phase 0 callers pass `task` = the applicant review task. Output: BriefDraft, unchanged.
+- `chief_chat` output: `{ reply, unlock_request }`. `reply` is at most `config.chief.chat_max_sentences` sentences (the prompt says so; the server trims anything longer at a sentence boundary). `unlock_request` is one of `load_map`, `roster`, `trust_ladder`, `keyring`, `scoreboard` or `null`: set only when the owner plainly asks to see or use that module now. Chief never claims something will happen that has no rule or tool behind it (for example that new applicants are prepped automatically, unless `context.standing` says a standing brief exists).
+  - New `context` fields: `day`, `modules` (module -> status), `open_offer` (say or null), `standing` (bool), `load_map_counts` (or null).
+- `chief_loadmap`: input `{ owner_name, chief_name, company_name, text, existing: [{ title, bucket, state }], task_types: [{ key, label }] }` -> LoadMapDraft `{ say, items: [{ title, detail, bucket: 'keep'|'hand_off', reason, type_key, type_label }] }`, at most 8 items, titles at most 80 characters, `type_key` lower_snake (an existing key when one fits, else a new short one), `type_label` short plural noun phrase ("member follow-ups"). Items already in `existing` are not repeated. Something only the owner should do (pricing, refunds, relationships, red lines) is `keep`.
+- `general_draft`: input `{ item: { title, detail }, brief: {...five fields}, worker_name, lessons, sample_dir, web_search, max_web_searches }` -> GeneralDraft `{ title, summary, draft, assumptions: string[], questions: string[], sources: string[] }`. `draft` is plain text, at most 6000 characters. Tools at shadow and up: Read, Glob, Grep inside `sample_dir`, WebSearch (capped). No DB tools, no action tools.
+- `applicant_review` at copilot, solo, silent: Shadow tools plus `mcp__highsignal__request_mark_reviewed({ applicant_id })`. The playbook tells it to request the mark only after the page is written and only for the applicant it was given.
+- RunResult gains `actions: [{ action, params }]` (empty array when none). The worker drops any request whose `applicant_id` is not the job's applicant.
+- Gate: action tool names are allowed only at their rungs and only by exact name. Everything in Phase 0's red-line rules stays.
+- Simulate covers every purpose. Simulated `chief_loadmap` splits the text on sentence and "and" boundaries into up to 4 items; simulated `general_draft` writes a short draft headed `[SIMULATED]`; simulated `applicant_review` at copilot+ requests `mark_reviewed`; simulated `chief_chat` sets `unlock_request` when the text contains "load map", "keyring", "scoreboard", "trust" or "specialist".
+
+## P1.4 Guide engine (Worker 1)
+
+- `evaluate(company)`: reads the framework and the event log, and makes **at most one** offer. No offer while one is `open`. At most `limits.offers_per_day` offers per local day (count `offer.made` events today, including ones already answered). Walk `unlocks` in file order and make the first one whose trigger holds and that is not blocked:
+  - blocked when the module is `unlocked` and the entry has no `repeat`;
+  - blocked when an offer with the same `module` and `subject_key` was snoozed and `snoozed_until > now`, or was accepted (an accepted subject never comes back; promotions use a new subject key per rung);
+  - blocked when the module itself is `snoozed` and `snoozed_until > now`.
+- Triggers (`when`): `event` (kind) with `count` (>=), `same` (`type` = `details.type`; `agent+type` = `details.agent_id` + `details.type`; one subject per group), `streak` (consecutive `result.approved_untouched` for that agent+type with no `result.approved_edited`, `result.sent_back`, `trust.promoted` or `trust.demoted` for it in between), `next_day` (the matching event happened on an earlier local day than today), `distinct_days`. Subject keys: `roster:<type>`, `trust_ladder:<agent_id>:<type>:<rung>`, `keyring:<agent_id>:<action>`, plain module name otherwise.
+- Extra blocks: roster never offers for a type that already has `task_type.specialist_agent_id`, nor for `general` (the Drafter is the generalist); trust_ladder never offers past `silent`; keyring only offers while the matching action is still `blocked`.
+- Placeholders in `say`: `{count}`, `{type}` (task_type label, lower case), `{agent}`, `{streak}`, `{next_rung}` (Co-pilot, Solo, Silent), `{action_label}`, `{scope_label}`, `{days}` (config default). Filled from the log and tables. No model call.
+- Making an offer: insert `offer` (`kind`, `module`, `subject`, `subject_key`, `say`, `trigger`, `day`, `created_at = now`), set the module `offered` if it was `locked`, post a Chief message `kind = 'notice'` with `meta: { offer_id }`, log `offer.made`. One transaction.
+- `answerOffer({ companyId, memberId, offerId, answer, tweak })`: `accepted` or `tweaked` runs `EFFECTS[module].accept(client, { company, offer, tweak, memberId })` (if not null), sets the module `unlocked` (`unlocked_at`), logs `module.state_changed`. A module with `requires_tweak` needs `tweaked` with valid fields (400 otherwise). `snoozed` sets `snoozed_until = now + snooze_days` on the offer and, for a module that was `offered`, the module goes to `snoozed` with the same date. Logs `offer.answered`, sets `status = 'answered'`. Then `evaluate` again (the daily limit usually stops it).
+- `unlockOnRequest(client, { company, module, memberId })`: Principle 7, asking unlocks early. Unlocks a locked/offered/snoozed module now, withdraws its open offer (`status = 'withdrawn'`), runs its accept effect only for `load_map`, logs `module.requested` and `module.state_changed`. Returns true when something changed. For `roster`, `trust_ladder`, `keyring` it only unlocks the panel (no subject to act on).
+- Evaluate runs: on each ticker pass, and debounced 300 ms after any event on the bus for that company (ignore `offer.*` and `day.started` events to avoid loops).
+
+## P1.5 Ticker, day, feed, score, boss (Worker 1)
+
+- `startTicker()` runs `tickNow()` every `config.guide.tick_seconds`; `tickNow()` for the company: (1) on a new local day log `day.started`, call `askDailyQuestion(company)`, then feed the sample; (2) `pollStanding(company)`; (3) `expireGrants(company)`; (4) end a running boss whose `ends_at` passed; (5) `evaluate(company)`. Errors are logged without secrets and never stop the ticker. Ticks never overlap.
+- Sample feed: only when `config.sample_feed.per_day > 0` and `SAMPLE_DATABASE_URL` is the local `highsignal_sample` (same host and port as `ADMIN_DATABASE_URL`). Inserts the next `per_day` applicants from the pool that are not already in the table, `status = 'new'`, `submitted_at = now`, through the admin connection to `highsignal_sample`. Logs `sample.fed`. Stops when the pool is used up. This is the only code that writes to the sample database besides a Keyring action.
+- Dev clock: `routes/dev.js` exists only when `devClockEnabled()` (404 otherwise): `GET /api/dev/clock` -> `{ now, offset_ms, day }`; `POST /api/dev/clock { hours }` (0.25 to 240) advances, then runs `tickNow()` before answering.
+- Score: tasks moved off you = `task.finished` events by agents plus `result.shipped`... count each task once: distinct `subject_id` of `task.finished` in the window. `this_week` = last 7 local days including today, `last_week` the 7 before, `by_day` 7 entries `{ day, n }`, `by_agent` `[{ agent_id, name, n }]`.
+- Boss: the scoreboard offer's accept effect is null; once `scoreboard` is unlocked, `boss_available` is true until a boss has been cleared. `POST /api/boss/start` (409 if one is running or none is available) inserts `boss` (`afternoon`, `ends_at = now + config.boss.afternoon_hours`), logs `boss.started`, Chief posts "Go. I'll keep the list." `POST /api/boss/end` ends it early (`ended_early`). At `ends_at` the ticker ends it: report = `{ shipped: [{ task_id, label }], stalled: [{ task_id, label, why }], waited: [{ needs_you_id, title }] }` built from the log in the window (finished or shipped tasks; failed or blocked tasks; Needs You items opened in the window and still open). State `cleared` when there are no member events in the window other than `session.login` and `session.logout`, else `interrupted`. Logs `boss.ended`, Chief posts one line with the counts.
+
+## P1.6 Work: daily question, Load Map, hand-offs, Drafter, Roster (Worker 2a)
+
+- Daily question: `askDailyQuestion(company)` posts Chief's Phase 0 question again ("What did you do yesterday that you shouldn't have?"), logs `chief.asked { daily: true, day }`, at most once per local day, and only once the company is past the Phase 0 `ask` stage (a brief exists). Returns true if it asked.
+- An open daily question = the latest `chief.asked { daily: true }` is newer than the latest `owner.answered`. While it is open, `POST /api/chief/message` is the answer: post the message, log `owner.answered { daily, day }`, Chief replies with a scripted line and `chief_loadmap` runs in the background to turn the answer into `load_item` rows (`source = 'answer'`, `source_event_id`), each logged `loadmap.item_added` (actor agent). Lines: Load Map unlocked: "Got it. {n} new on your Load Map." Locked: "Noted. I'm keeping a list." Otherwise the message is free chat as in Phase 0.
+- `onLoadMapUnlocked`: when there are no load items yet, run `chief_loadmap` over every earlier `owner.answered` text (Phase 0's answer included), in the background after the transaction commits. An item that matches a task type a brief already covers comes in as `state = 'handed_off'` with that `brief_id`.
+- Load Map API (P1.8). Moving a bucket logs `loadmap.item_moved`. Hand off: creates a brief in `drafting` for that item (`load_item_id`, `task_type_id` for the item's type, created on the fly with `playbook = 'general-draft'` and the item's `type_label` when missing, `worker_agent_id` = the type's specialist or else the Drafter, `source_answer` = item title + detail), sets the item `handed_off`, logs `loadmap.item_handed_off`, then Chief drafts it with `chief_brief` (`task` from the type, `item`). Confirming a general brief creates **one** task for that item (`subject_ref` = load_item id, `subject_label` = item title), logs `task.handed_off { type, agent_id }` and kicks the queue. Applicant briefs keep Phase 0 behaviour.
+- Chief chat: build the new context fields, apply `unlock_request` through `unlockOnRequest`, trim `reply` to the sentence cap.
+- Roster `createSpecialist(client, { company, offer, tweak, memberId })`: `offer.subject = { type, agent_id, count }`. For `applicant_review` the existing Applicant Reader becomes the specialist: renamed to `tweak.name`, `specialist = true`, `task_type_id` set, `task_type.specialist_agent_id` set; logs `agent.renamed`. For any other type: a new worker agent (`playbook = 'general-draft'`, `specialist = true`, `task_type_id`), trust row for that type copied from the Drafter's (rung and streak), queued tasks of that type move to it, `task_type.specialist_agent_id` set; logs `agent.created`. Names: 1 to 24 characters, unique within the company.
+- `workState` returns `day_question_open`, `load_map` (null while locked: else `{ items, counts: { keep, hand_off, undecided, handed_off } }`) and `agents` (every worker: `{ id, name, specialist, type: { key, label } | null, status, rungs: [{ type_key, type_label, rung, streak }] }`).
+
+## P1.7 Trust, actions, Keyring, standing briefs, queue, inbox (Worker 2b)
+
+- Queue (`queue.js`): purpose from the task's type (`applicant_review` for that key, else `general_draft`), agent = `task.owner_agent_id`, rung from `trust` for (agent, type), input per P1.3 with `lessons`. Stores `task.rung`. After a successful run:
+  - shadow, copilot: Needs You `draft_review` as in Phase 0 (title "Draft page: X" or "Draft: X"); copilot attaches its pending actions (`body.pending_action_ids`, `body.actions: [{ id, action, label }]`).
+  - solo: sample every Nth (`trust.since_sample`), else ship: `result_state = 'shipped'`, task `done`, log `result.shipped`, run actions now.
+  - silent: ship, run actions now.
+  - Each requested action: `pending_action` row (`waiting`) and `action.requested`.
+- Resolve (`inbox.js`): `draft_review` keeps `approve`, `approve_edited`, `send_back`. Approving a copilot item approves and runs its waiting actions (`action.approved` then `action.executed` or `action.failed`, or `blocked` without a grant). `send_back` and `approve_edited` decline them (`action.declined`). An edited page must still be a valid page for that type (ApplicantPage or GeneralDraft). Trust and lessons per P1.2. Phase 0 `spend_cap` and `agent_error` unchanged.
+- Shapes: `validateGeneralDraft`, `validateLoadMapDraft` (used by Worker 2a), `validateChatReply` accepts `unlock_request`. Forbidden judgement keys stay stripped on ApplicantPage.
+- Spend (`spend.js`): "today" from `clock.now()`.
+- Standing briefs `pollStanding(company)`: for each standing `applicant_review` brief in `confirmed`/`completed`, applicants with `status = 'new'` and no task for that `subject_ref` in this company get a task (owner agent = the type's specialist or the brief's worker), logged `task.created` and `task.handed_off { type, agent_id, standing: true }` (actor system). Kicks the queue. Returns the number added. Reads through `samplePool()` only.
+- Keyring: `grantFromOffer` creates the grant from `offer.subject = { agent_id, task_type_id, action, scope_label, days }` (`tweak.days` overrides, capped at `config.keyring.max_days`), logs `grant.created`, then runs that agent's blocked actions. `expireGrants(company)` logs `grant.expired` once for each grant past `expires_at`. `server/flow/crypto.js` (yours) does the AES-256-GCM. `GET /api/keyring` and revoke (P1.8).
+- `trustState` returns `keyring` (null while locked: else `{ grants: [{ id, agent_name, action_label, scope, expires_at, status: 'active'|'expired'|'revoked' }] }`) and `actions_blocked` (count).
+
+## P1.8 HTTP API additions
+
+All Phase 0 rules hold (session, `X-Nightshift: 1` on writes, JSON errors).
+
+| Method and path | Body | Returns | Owner |
+| --- | --- | --- | --- |
+| POST `/api/offers/:id/answer` | `{ answer: 'accepted'|'tweaked'|'snoozed', tweak? }` | `{ ok }`; 409 if not open; 400 bad tweak | W1 |
+| POST `/api/boss/start` | | `{ boss }` | W1 |
+| POST `/api/boss/end` | | `{ boss }` | W1 |
+| GET `/api/score` | | Score (P1.5) | W1 |
+| GET/POST `/api/dev/clock` | `{ hours }` | `{ now, offset_ms, day }` | W1 |
+| GET `/api/loadmap` | | `{ items }` (403 `locked` while locked) | W2a |
+| POST `/api/loadmap/items` | `{ title, detail? }` | `{ item }` (bucket `undecided`, source `owner`) | W2a |
+| PATCH `/api/loadmap/items/:id` | `{ bucket?, title?, detail?, state?: 'dropped' }` | `{ item }` | W2a |
+| POST `/api/loadmap/items/:id/hand-off` | | `{ brief_id }`; 409 unless bucket `hand_off` and state `open` | W2a |
+| GET `/api/agents` | | `{ agents }` (as in `workState`) | W2a |
+| GET `/api/keyring` | | `{ grants }` (403 `locked` while locked) | W2b |
+| POST `/api/keyring/:id/revoke` | | `{ ok }`, logs `grant.revoked` | W2b |
+
+State gains (merged by `phase1State`):
+```js
+{ day: 9, today: '2026-12-06', dev_clock: false, now: iso,          // W1
+  offer: { id, module, kind, say, cta, subject, tweak_fields, requires_tweak, created_at } | null,  // W1
+  modules: { load_map, roster, trust_ladder, keyring, scoreboard: 'locked'|'offered'|'snoozed'|'unlocked', ... },  // W1
+  next_locked: { module, title, hint } | null,                         // W1: first locked module in framework order
+  score: Score | null, boss: Boss | null, boss_available: bool,        // W1 (score null while scoreboard locked)
+  day_question_open: bool, load_map: {...} | null, agents: [...],     // W2a
+  keyring: {...} | null, actions_blocked: n }                          // W2b
+```
+`day` = local days since the owner was created, plus 1. Phase 0's `show_load_map_card` stays and means "the Load Map card exists".
+
+## P1.9 Who owns what in Phase 1
+
+Each worker works in its **own git worktree and branch**. Never edit another worker's files or the lead's.
+
+| Worker | Branch | Files |
+| --- | --- | --- |
+| 1 Guide | `p1/guide` | `server/guide/*` except `effects.js`, `server/routes/guide.js`, `server/routes/dev.js`, `test/guide*.test.js` |
+| 2a Work | `p1/work` | `server/flow/loadmap.js`, `daily.js`, `roster.js`, `work-state.js`, `brief.js`, `chat.js`, `server/routes/chief.js`, `server/routes/loadmap.js`, `server/routes/briefs.js`, `test/work*.test.js` |
+| 2b Trust | `p1/trust` | `server/flow/trust.js`, `keyring.js`, `crypto.js`, `actions.js`, `standing.js`, `trust-state.js`, `queue.js`, `inbox.js`, `shapes.js`, `spend.js`, `runs.js`, `server/routes/inbox.js`, `server/routes/keyring.js`, `test/trust*.test.js`, and Phase 0's `test/spend.test.js` if spend changes break it |
+| 3 Agents | `p1/agents` | `server/agents/*`, `server/chief/*`, `test/gate.test.js`, `test/runner.test.js`, `test/agents*.test.js` |
+| 4 Client | `p1/client` | `client/*` |
+| Lead | `main` | everything else, including `server/clock.js`, `server/events/log.js`, migrations, config, `effects.js`, `phase1-state.js`, `state.js`, `app.js`, `index.js`, `company.js`, scripts, `CONTRACTS.md`, `DECISIONS.md`, `AGENTS.md` |
+
+Cross-worker calls go only through the exports named here. A worker that needs another worker's export before it exists tests against a fake (`setRunner` style injection, or a stubbed import) and says so in its report.

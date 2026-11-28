@@ -2,13 +2,15 @@
 // This is the only module that writes to the event table, and it only ever inserts.
 import { EventEmitter } from 'node:events';
 import { query } from '../db/pool.js';
+import { now } from '../clock.js';
 
 /** Emits 'event' with the inserted row. The live-update stream listens here. */
 export const bus = new EventEmitter();
 bus.setMaxListeners(100);
 
+// ts comes from the clock (not the database default) so a fake clock moves the log too.
 const COLUMNS = [
-  'company_id', 'actor_type', 'actor_id', 'kind', 'subject_type', 'subject_id', 'details',
+  'ts', 'company_id', 'actor_type', 'actor_id', 'kind', 'subject_type', 'subject_id', 'details',
   'model', 'tokens_in', 'tokens_out', 'tokens_cache_read', 'tokens_cache_write', 'cost_usd',
 ];
 
@@ -22,6 +24,7 @@ export async function logEvent(e, client) {
   }
   const values = COLUMNS.map((c) => {
     if (c === 'details') return JSON.stringify(e.details ?? {});
+    if (c === 'ts') return e.ts ?? now();
     return e[c] ?? null;
   });
   const placeholders = COLUMNS.map((_, i) => `$${i + 1}`).join(', ');

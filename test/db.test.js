@@ -107,14 +107,15 @@ test('nightshift_app cannot connect to highsignal_sample', async () => {
   await client.end().catch(() => {});
 });
 
-test('seed: one company, one unnamed chief, one worker, one trust row at shadow', async () => {
+test('seed: one company, one unnamed chief, two workers (Phase 1 adds the Drafter), trust at shadow', async () => {
   const one = async (sql) => (await query(sql)).rows;
   assert.equal((await one('select * from company')).length, 1);
   const chiefs = await one("select * from agent where kind = 'chief'");
   assert.equal(chiefs.length, 1);
   assert.equal(chiefs[0].name, null);
-  assert.equal((await one("select * from agent where kind = 'worker'")).length, 1);
+  const workers = await one("select playbook from agent where kind = 'worker' order by playbook");
+  assert.deepEqual(workers.map((w) => w.playbook), ['applicant-review', 'general-draft']);
   const trust = await one('select * from trust');
-  assert.equal(trust.length, 1);
-  assert.equal(trust[0].rung, 'shadow');
+  assert.equal(trust.length, 2);
+  assert.ok(trust.every((t) => t.rung === 'shadow'));
 });

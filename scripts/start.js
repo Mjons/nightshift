@@ -8,6 +8,7 @@ import { setup } from './setup.js';
 import { dataDir, hasCluster, isRunning, startDb } from './db-start.js';
 import { stopDb } from './db-stop.js';
 import { migrate } from '../server/db/migrate.js';
+import { upgrade } from './upgrade.js';
 
 const ENV_FILE = path.join(ROOT, '.env');
 const CLIENT = path.join(ROOT, 'client');
@@ -93,6 +94,7 @@ async function main() {
   }
   else console.log(`No database folder at ${dataDir()}; using the server in .env.`);
   await migrate();
+  await upgrade();
 
   if (!fs.existsSync(path.join(CLIENT, 'vite.config.js'))) {
     console.log('No client found yet (client/vite.config.js is missing). Skipping the client build.');

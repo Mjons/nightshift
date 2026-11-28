@@ -393,7 +393,7 @@ test('inbox: six draft reviews, approve / approve_edited / send_back', async () 
     assert.ok(k in items[0], `InboxItem has ${k}`);
   }
   const [a, b, c] = items;
-  const { rows: [{ id: workerId }] } = await q(`select id from agent where kind = 'worker'`);
+  const { rows: [{ id: workerId }] } = await q(`select id from agent where kind = 'worker' and playbook = 'applicant-review'`);
   const streak = async () => (await q('select streak from trust where agent_id = $1', [workerId])).rows[0].streak;
 
   // approve

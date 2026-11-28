@@ -6,6 +6,7 @@ import { closePools } from './db/pool.js';
 import { recover } from './flow/recovery.js';
 import { settled } from './flow/background.js';
 import { closeStreams } from './sse.js';
+import { startTicker, stopTicker } from './guide/ticker.js';
 
 const HOST = '127.0.0.1';
 
@@ -17,11 +18,14 @@ export async function start({ port = process.env.PORT || 4747 } = {}) {
     server.listen(Number(port), HOST, resolve);
   });
   const { port: actual } = server.address();
+  // The guide engine and daily jobs run on a ticker once the server is up.
+  startTicker();
   console.log(`Nightshift is running at http://${HOST}:${actual}`);
   return server;
 }
 
 export async function stop(server) {
+  stopTicker();
   closeStreams();
   await new Promise((resolve) => server.close(() => resolve()));
   // Let in-flight writes finish so a run's result is not lost on Ctrl+C. Runs left mid-flight
