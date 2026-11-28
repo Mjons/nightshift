@@ -1,9 +1,11 @@
 // Daily spend caps. "Today" is the company's local day, so a Toronto owner's cap resets at
 // Toronto midnight, not UTC midnight. Spend is read back from the event log, which is the
 // single record of every run's cost: there is no separate counter to drift out of sync.
+// "Today" comes from the one clock (server/clock.js), so a fake clock moves the cap day too.
 import { query, tx } from '../db/pool.js';
 import { config, agentConfig } from '../config.js';
 import { logEvent } from '../events/log.js';
+import { now as clockNow } from '../clock.js';
 import { openNeedsYou } from './company.js';
 
 const round6 = (n) => Math.round(n * 1e6) / 1e6;
@@ -25,7 +27,7 @@ function offsetMs(timeZone, date) {
 }
 
 /** The instant local midnight began today in `timeZone`. Falls back to UTC for an unknown zone. */
-export function localMidnight(timeZone, now = new Date()) {
+export function localMidnight(timeZone, now = clockNow()) {
   let zone = timeZone;
   try { partsIn(zone, now); } catch { zone = 'UTC'; }
   const p = partsIn(zone, now);
@@ -49,7 +51,7 @@ function baseCaps(agent) {
 
 /** -> { since, company_usd, agent_usd, raised_usd } for the company's local today. */
 export async function spendToday(company, agentId = null, client) {
-  const since = localMidnight(company.timezone);
+  const since = localMidnight(company.timezone, clockNow());
   const run = client ? client.query.bind(client) : query;
   const { rows } = await run(
     `select coalesce(sum(cost_usd), 0) as company_usd,
@@ -116,7 +118,7 @@ export async function recordCapHit({ company, agent, check, taskId = null }) {
     await logEvent({ company_id: company.id, actor_type: 'system', kind: 'spend.cap_hit', details }, client);
     if (taskId) {
       await client.query(
-        `update task set state = 'blocked', started_at = null
+        `update task set state = 'blocked', block_reason = 'spend_cap', started_at = null
           where id = $1 and company_id = $2 and state in ('queued', 'running')`,
         [taskId, company.id]);
     }
@@ -146,6 +148,6 @@ export async function raiseCap(client, { companyId, memberId }) {
     kind: 'spend.cap_raised', details: { amount_usd: amount },
   }, client);
   const { rows } = await client.query(
-    `update task set state = 'queued' where company_id = $1 and state = 'blocked' returning id`, [companyId]);
+    `update task set state = 'queued', block_reason = null where company_id = $1 and state = 'blocked' returning id`, [companyId]);
   return { amount_usd: amount, requeued: rows.length };
 }

@@ -1,13 +1,17 @@
 // Needs You: anything waiting on a person. Resolving an item is the only way work leaves it.
 // Approving a draft page is approving the draft, never the applicant: nothing here contacts,
-// accepts or rejects anyone, and nothing is sent anywhere.
+// accepts or rejects anyone. The only outward thing approval can do is run the actions the draft
+// carries (Phase 1: mark an applicant reviewed), and only through a Keyring grant.
 import { query, tx } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
 import { badRequest, conflict, notFound } from '../routes/http.js';
-import { validateApplicantPage } from './shapes.js';
+import { validateApplicantPage, validateGeneralDraft } from './shapes.js';
 import { raiseCap } from './spend.js';
 import { kickQueue } from './queue.js';
 import { reopenFailedBrief } from './brief.js';
+import { getCompanyById } from './company.js';
+import { approveWaiting, declineWaiting, actionsForItem } from './actions.js';
+import { addLesson, bumpStreak, demote, editSummary } from './trust.js';
 
 export const ACTIONS = {
   draft_review: ['approve', 'approve_edited', 'send_back'],
@@ -31,7 +35,11 @@ export async function listInbox(companyId) {
 export function taskShape(t) {
   if (!t) return null;
   const { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at } = t;
-  return { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at };
+  return {
+    id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at,
+    // Phase 1: the rung it ran at, whether Solo sampled it, and why it is blocked (if it is).
+    rung: t.rung ?? null, sampled: t.sampled ?? null, block_reason: t.block_reason ?? null,
+  };
 }
 
 export async function getInboxItem(companyId, itemId) {
@@ -41,54 +49,75 @@ export async function getInboxItem(companyId, itemId) {
   if (rows[0].task_id) {
     ({ rows: [task] } = await query('select * from task where id = $1 and company_id = $2', [rows[0].task_id, companyId]));
   }
-  return { item: rows[0], task: taskShape(task) };
+  // The outward actions riding on this item, with where each one stands now.
+  const actions = await actionsForItem(companyId, rows[0].id, query);
+  return { item: rows[0], task: taskShape(task), actions };
 }
 
-/** Review of one draft page. Returns nothing to run afterwards. */
+/** The edited result must still be a valid result for the task's type. */
+function validateEdit(typeKey, task, edited) {
+  if (typeKey === 'applicant_review') {
+    const v = validateApplicantPage(edited, { expectedApplicantId: task.subject_ref });
+    if (!v.ok) throw badRequest(`The edited page is not valid: ${v.message}`);
+    if (v.forbidden_fields.length) {
+      throw badRequest('A page cannot carry a recommendation, verdict, score or ranking. A person decides.');
+    }
+    return v.value;
+  }
+  const v = validateGeneralDraft(edited);
+  if (!v.ok) throw badRequest(`The edited draft is not valid: ${v.message}`);
+  return v.value;
+}
+
+/**
+ * Review of one draft (Shadow, Co-pilot, or a Solo sample). Approve: streak + 1 and the draft's
+ * waiting actions are approved and run. Edit or send back: a miss, so the agent drops a rung, the
+ * correction becomes a lesson, and the waiting actions are declined. Returns nothing to run after.
+ */
 async function resolveDraft(client, { companyId, memberId, item, action, edited_result, note }) {
   const { rows: [task] } = await client.query(
     'select * from task where id = $1 and company_id = $2 for update', [item.task_id, companyId]);
   if (!task) throw notFound('The task for this item is gone.');
   if (task.state !== 'needs_you') throw conflict('wrong_state', 'This draft was already reviewed.');
+  const { rows: [type] } = await client.query('select key, label from task_type where id = $1', [task.task_type_id]);
+  const company = await getCompanyById(companyId, client);
 
   let result = task.result;
   let resultState;
   let reviewNote = null;
-  let streak; // 'inc' or 'reset'
   if (action === 'approve') {
     resultState = 'approved_untouched';
-    streak = 'inc';
   } else if (action === 'approve_edited') {
-    const v = validateApplicantPage(edited_result, { expectedApplicantId: task.subject_ref });
-    if (!v.ok) throw badRequest(`The edited page is not valid: ${v.message}`);
-    if (v.forbidden_fields.length) {
-      throw badRequest('A page cannot carry a recommendation, verdict, score or ranking. A person decides.');
-    }
-    result = v.value;
+    result = validateEdit(type.key, task, edited_result);
     resultState = 'approved_edited';
-    streak = 'reset';
   } else {
-    if (typeof note !== 'string' || !note.trim()) throw badRequest('Say what to change when sending a page back.');
+    if (typeof note !== 'string' || !note.trim()) throw badRequest('Say what to change when sending a draft back.');
     if (note.trim().length > 2000) throw badRequest('note can be at most 2000 characters.');
     reviewNote = note.trim();
     resultState = 'sent_back';
-    streak = 'reset';
   }
 
   await client.query(
     `update task set state = 'done', result = $2, result_state = $3, review_note = $4, reviewed_at = now()
       where id = $1`,
     [task.id, JSON.stringify(result), resultState, reviewNote]);
-  await client.query(
-    `update trust set streak = ${streak === 'inc' ? 'streak + 1' : '0'}, updated_at = now()
-      where agent_id = $1 and task_type_id = $2`,
-    [task.owner_agent_id, task.task_type_id]);
-  const details = { agent_id: task.owner_agent_id, type: 'applicant_review' };
+  const details = { agent_id: task.owner_agent_id, type: type.key };
   if (reviewNote) details.note = reviewNote;
   await logEvent({
     company_id: companyId, actor_type: 'member', actor_id: memberId,
     kind: `result.${resultState}`, subject_type: 'task', subject_id: task.id, details,
   }, client);
+
+  const ids = { companyId, agentId: task.owner_agent_id, taskTypeId: task.task_type_id };
+  if (action === 'approve') {
+    await bumpStreak(client, ids);
+    await approveWaiting(client, { company, needsYouId: item.id, memberId });
+  } else {
+    await declineWaiting(client, { company, needsYouId: item.id, memberId });
+    await demote(client, { ...ids, reason: resultState });
+    await addLesson(client, task.owner_agent_id,
+      action === 'send_back' ? reviewNote : editSummary(task.result, result, type.label));
+  }
   return null;
 }
 
