@@ -5,10 +5,12 @@ import { query, tx } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
 import { now } from '../clock.js';
 import { conflict, notFound } from '../routes/http.js';
-import { getAgents, getOwner, getCompanyById, postMessage } from './company.js';
+import { getAgents, getOwner, getCompanyById, postMessage, isHighSignal, usesSampleData } from './company.js';
 import { runAgent } from './runs.js';
 import { track } from './background.js';
-import { LINES, lockChief, draftBrief, workerForType, ACTIVE_STATES, IN_PROGRESS_STATES } from './brief.js';
+import {
+  lockChief, draftBrief, startItemBrief, ACTIVE_STATES, IN_PROGRESS_STATES, APPLICANT_TYPE, GENERAL_TYPE,
+} from './brief.js';
 
 export const BUCKETS = Object.freeze(['keep', 'hand_off', 'undecided']);
 export const MAX_ITEMS = 8;
@@ -101,7 +103,9 @@ async function loadMapInput(company, text) {
     getAgents(company.id),
     getOwner(company.id),
     query(`select title, bucket, state from load_item where company_id = $1 order by created_at`, [company.id]),
-    query(`select key, label from task_type where company_id = $1 order by created_at, key`, [company.id]),
+    // Applicant review is offered to Chief as a type only in the High Signal sample.
+    query(`select key, label from task_type where company_id = $1 and ($2 or key <> $3) order by created_at, key`,
+      [company.id, isHighSignal(company), APPLICANT_TYPE]),
   ]);
   return {
     chief,
@@ -123,7 +127,9 @@ async function insertItems(client, { company, chief, items, sourceEventId }) {
   const seen = new Set(have.map((r) => r.t));
   const base = now().getTime();
   const added = [];
-  for (const it of items) {
+  for (const raw of items) {
+    // Outside the High Signal sample there is no applicant review to hand work to.
+    const it = raw.type_key === APPLICANT_TYPE && !isHighSignal(company) ? { ...raw, type_key: null, type_label: null } : raw;
     const key = it.title.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -176,6 +182,24 @@ export async function draftLoadItems({ company, text, sourceEventId = null, subj
 
 // ---- unlock: backfill from earlier answers ---------------------------------------------------
 
+/**
+ * The first answer's event id when it already became a Load Map item (a company that is not the
+ * High Signal sample hands its first answer off on day one), else null. That one item does not
+ * count as "the map has items", so the unlock still maps every later answer.
+ */
+async function dayOneAnswerId(company, client) {
+  // The High Signal sample keeps the Phase 1 rule exactly: its first answer is mapped at unlock.
+  if (await usesSampleData(company, client)) return null;
+  const companyId = company.id;
+  const run = client ? client.query.bind(client) : query;
+  const { rows: [r] } = await run(
+    `select li.source_event_id as id from load_item li
+      where li.company_id = $1 and li.source = 'answer'
+        and li.source_event_id = (select min(id) from event where company_id = $1 and kind = 'owner.answered')
+      limit 1`, [companyId]);
+  return r?.id ?? null;
+}
+
 const backfilling = new Set();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -197,13 +221,17 @@ export async function backfill(companyId, xid = null) {
   backfilling.add(companyId);
   try {
     if ((await waitForTx(xid)) !== 'committed') return 0;
-    const { rows: [{ n }] } = await query('select count(*)::int as n from load_item where company_id = $1', [companyId]);
-    if (n > 0) return 0;
     const company = await getCompanyById(companyId);
+    const { rows: [{ n }] } = await query(
+      `select count(*)::int as n from load_item where company_id = $1 and ($2::bigint is null or source_event_id is distinct from $2)`,
+      [companyId, await dayOneAnswerId(company)]);
+    if (n > 0) return 0;
+    // An answer that already became an item (a blank company's day one) is not mapped twice.
     const { rows: answers } = await query(
-      `select id, details->>'text' as text from event
-        where company_id = $1 and kind = 'owner.answered' and coalesce(details->>'text', '') <> ''
-        order by id`, [companyId]);
+      `select e.id, e.details->>'text' as text from event e
+        where e.company_id = $1 and e.kind = 'owner.answered' and coalesce(e.details->>'text', '') <> ''
+          and not exists (select 1 from load_item li where li.company_id = e.company_id and li.source_event_id = e.id)
+        order by e.id`, [companyId]);
     let total = 0;
     let failed = 0;
     for (const a of answers) {
@@ -233,7 +261,9 @@ export async function backfill(companyId, xid = null) {
  */
 export async function onLoadMapUnlocked(client, { company } = {}) {
   if (!company?.id) return;
-  const { rows: [{ n }] } = await client.query('select count(*)::int as n from load_item where company_id = $1', [company.id]);
+  const { rows: [{ n }] } = await client.query(
+    `select count(*)::int as n from load_item where company_id = $1 and ($2::bigint is null or source_event_id is distinct from $2)`,
+    [company.id, await dayOneAnswerId(company, client)]);
   if (n > 0) return;
   const { rows: [{ xid }] } = await client.query('select pg_current_xact_id()::text as xid');
   track(backfill(company.id, xid), 'loadmap');
@@ -292,16 +322,6 @@ export async function updateItem({ companyId, memberId, itemId, patch }) {
   });
 }
 
-/** The item's task type, made on the fly (general-draft playbook) the first time it is seen. */
-async function ensureTaskType(client, companyId, key, label) {
-  await client.query(
-    `insert into task_type (company_id, key, label, playbook, created_at)
-     values ($1, $2, $3, 'general-draft', $4) on conflict (company_id, key) do nothing`,
-    [companyId, key, label, now()]);
-  const { rows: [t] } = await client.query('select * from task_type where company_id = $1 and key = $2', [companyId, key]);
-  return t;
-}
-
 /** Hand off: a brief in drafting for this item, then Chief drafts it in the background. */
 export async function handOffItem({ companyId, memberId, itemId }) {
   const briefId = await tx(async (client) => {
@@ -315,32 +335,12 @@ export async function handOffItem({ companyId, memberId, itemId }) {
       `select 1 from brief where company_id = $1 and state = any($2) limit 1`, [companyId, IN_PROGRESS_STATES]);
     if (busy.length) throw conflict('busy', 'Finish the brief in progress first.');
 
-    const key = item.type_key || 'general';
-    const label = item.type_label || (key === 'general' ? 'General drafting' : item.title.slice(0, 60));
-    const taskType = await ensureTaskType(client, companyId, key, label);
-    const worker = await workerForType(client, companyId, taskType);
-    if (!worker) throw conflict('no_worker', 'There is no worker to take this yet.');
-    // Every worker has a rung for every type it runs; a new type starts at Shadow.
-    await client.query(
-      `insert into trust (company_id, agent_id, task_type_id, rung, streak)
-       values ($1, $2, $3, 'shadow', 0) on conflict (agent_id, task_type_id) do nothing`,
-      [companyId, worker.id, taskType.id]);
-
-    const source = item.detail ? `${item.title}\n\n${item.detail}` : item.title;
-    const { rows: [brief] } = await client.query(
-      `insert into brief (company_id, task_type_id, created_by_member_id, source_answer, state, load_item_id, worker_agent_id)
-       values ($1, $2, $3, $4, 'drafting', $5, $6) returning id`,
-      [companyId, taskType.id, memberId, source, itemId, worker.id]);
-    await client.query(
-      `update load_item set state = 'handed_off', brief_id = $2, updated_at = $3 where id = $1`,
-      [itemId, brief.id, now()]);
-    await logEvent({
-      company_id: companyId, actor_type: 'member', actor_id: memberId,
-      kind: 'loadmap.item_handed_off', subject_type: 'load_item', subject_id: itemId,
-      details: { brief_id: brief.id, type: key },
-    }, client);
-    await postMessage(client, { companyId, authorType: 'agent', authorId: chief.id, body: LINES.answered });
-    return brief.id;
+    // Applicant work goes to the applicant reviewer only in the High Signal sample.
+    const company = await getCompanyById(companyId, client);
+    const handed = item.type_key === APPLICANT_TYPE && !isHighSignal(company)
+      ? { ...item, type_key: GENERAL_TYPE, type_label: null }
+      : item;
+    return startItemBrief(client, { companyId, memberId, chiefId: chief.id, item: handed });
   });
   track(draftBrief(companyId, briefId), 'brief');
   return briefId;

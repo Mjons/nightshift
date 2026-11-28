@@ -33,7 +33,8 @@ before(async () => {
   const url = new URL(process.env.SAMPLE_DATABASE_URL);
   url.pathname = '/' + sampleName;
   process.env.SAMPLE_DATABASE_URL = url.toString();
-  ({ rows: [company] } = await m.pool.query(`select * from company where slug = 'high-signal'`));
+  // The feed runs only for the High Signal template, which setup would have set.
+  ({ rows: [company] } = await m.pool.query(`update company set template = 'highsignal' where slug = 'high-signal' returning *`));
 });
 
 after(async () => {

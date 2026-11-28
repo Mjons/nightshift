@@ -7,6 +7,7 @@ import { chatPending } from './chat.js';
 import { simulateMode } from './runs.js';
 import { ACTIVE_STATES } from './brief.js';
 import { phase1State } from './phase1-state.js';
+import { companyShape } from './company-setup.js';
 
 /** -> { stage, activeBrief } for a company and the request's session (or null). */
 export async function computeStage(companyId, session) {
@@ -87,7 +88,7 @@ export async function buildState(rawSession) {
     stage,
     simulate,
     me: { id: session.member_id, name: session.member_name },
-    company: { id: cid, name: company.name, red_lines: company.red_lines || [] },
+    company: companyShape(company),
     chief: agentShape(chief),
     worker: agentShape(worker),
     modules: { ...mod, briefs: unlocked('briefs'), needs_you: unlocked('needs_you') },

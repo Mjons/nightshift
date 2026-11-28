@@ -1,7 +1,9 @@
 // Lookups shared by the flow: the company, its agents, its one thread, and the small writers
 // (messages, Needs You items) that always travel with an event.
+import fs from 'node:fs';
 import { query } from '../db/pool.js';
 import { config } from '../config.js';
+import { env, resolveFromRoot } from '../env.js';
 import { logEvent } from '../events/log.js';
 
 const runner = (client) => (client ? client.query.bind(client) : query);
@@ -18,10 +20,45 @@ export async function getCompanyById(id, client) {
   return rows[0] || null;
 }
 
-/** -> { chief, worker } agent rows. Phase 0 has exactly one of each. */
+export const TEMPLATES = Object.freeze(['blank', 'highsignal']);
+
+/**
+ * True only for the High Signal sample. The sample feed, standing applicant briefs, applicant
+ * review and the mark_reviewed action exist only there, so anything else (a blank company, a
+ * row with no template) never touches the sample applications database. Fail closed.
+ */
+export function isHighSignal(company) {
+  return company?.template === 'highsignal';
+}
+
+/**
+ * Same check for code that touches the sample database. It reads the template from the database,
+ * because a company object handed around (the ticker's, a test's) can be partial or older than setup.
+ */
+export async function usesSampleData(company, client) {
+  if (!company?.id) return false;
+  const { rows } = await runner(client)('select template from company where id = $1', [company.id]);
+  return isHighSignal(rows[0]);
+}
+
+/**
+ * The folder agents may read (sample_dir in jobs, the policy's read dir): the company's own
+ * folder if set, else the High Signal project folder for that template, else Nightshift's own
+ * workspace folder, made on first use so a fresh install has somewhere to point.
+ * `create: false` only reports the path (State builds it on every request).
+ */
+export function companyFolder(company, { create = true } = {}) {
+  if (company?.workspace_dir) return company.workspace_dir;
+  if (isHighSignal(company)) return resolveFromRoot(env('SAMPLE_PROJECT_DIR'));
+  const dir = resolveFromRoot(config.company_defaults?.workspace_dir || './workspace');
+  if (create) fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** -> { chief, worker } agent rows. Retired agents are kept for history but never picked. */
 export async function getAgents(companyId, client) {
   const { rows } = await runner(client)(
-    `select * from agent where company_id = $1 order by created_at`, [companyId]);
+    `select * from agent where company_id = $1 and not retired order by created_at`, [companyId]);
   return {
     chief: rows.find((a) => a.kind === 'chief') || null,
     worker: rows.find((a) => a.kind === 'worker' && a.playbook === 'applicant-review') || rows.find((a) => a.kind === 'worker') || null,

@@ -6,6 +6,7 @@ import { logEvent } from '../events/log.js';
 import { now } from '../clock.js';
 import { badRequest } from '../routes/http.js';
 import { APPLICANT_TYPE } from './brief.js';
+import { usesSampleData } from './company.js';
 
 export const NAME_MAX = 24;
 const CONTROL = /[\u0000-\u001F\u007F]/;
@@ -44,14 +45,18 @@ export async function createSpecialist(client, { company, offer, tweak, memberId
   if (!taskType) throw badRequest('That kind of work is not known here.');
   if (taskType.specialist_agent_id) throw badRequest('That work already has a specialist.');
 
-  if (taskType.key === APPLICANT_TYPE) return promoteReader(client, { companyId, taskType, tweak, memberId });
+  if (taskType.key === APPLICANT_TYPE) {
+    // The Applicant Reader exists (unretired) only in the High Signal sample.
+    if (!(await usesSampleData(company, client))) throw badRequest('Applicant review is only part of the High Signal sample.');
+    return promoteReader(client, { companyId, taskType, tweak, memberId });
+  }
   return newSpecialist(client, { companyId, taskType, subject, tweak, memberId });
 }
 
 /** Applicant review: the Applicant Reader becomes the specialist under its new name. */
 async function promoteReader(client, { companyId, taskType, tweak, memberId }) {
   const { rows: [reader] } = await client.query(
-    `select * from agent where company_id = $1 and kind = 'worker' and playbook = 'applicant-review'
+    `select * from agent where company_id = $1 and kind = 'worker' and playbook = 'applicant-review' and not retired
       order by created_at limit 1 for update`, [companyId]);
   if (!reader) throw badRequest('There is no Applicant Reader to name.');
   const name = await checkName(client, companyId, tweak?.name, reader.id);
@@ -70,6 +75,7 @@ async function newSpecialist(client, { companyId, taskType, subject, tweak, memb
   const name = await checkName(client, companyId, tweak?.name);
   const { rows: [from] } = await client.query(
     `select * from agent where company_id = $1 and kind = 'worker' and (id = $2::uuid or playbook = 'general-draft')
+        and not retired
       order by (id = $2::uuid) desc, specialist, created_at limit 1`,
     [companyId, isUuid(subject.agent_id) ? subject.agent_id : null]);
   const playbook = 'general-draft';

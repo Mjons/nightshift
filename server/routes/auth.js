@@ -7,6 +7,7 @@ import { hashPassword, verifyPassword } from '../auth/passwords.js';
 import { createSession, deleteSession, deleteExpiredSessions, clearCookieHeader } from '../auth/sessions.js';
 import { makeLoginLimiter, requireSession } from '../auth/middleware.js';
 import { getCompany, getAgents, getOwner, ensureThread } from '../flow/company.js';
+import { parseSetupCompany, applyCompanySetup } from '../flow/company-setup.js';
 import { HttpError, bodyObject, str, conflict } from './http.js';
 
 const PASSWORD_MAX = 200;
@@ -20,6 +21,9 @@ export function authRouter() {
     const body = bodyObject(req);
     const name = str(body, 'name', { max: 60, singleLine: true });
     const password = str(body, 'password', { min: 8, max: PASSWORD_MAX, trim: false });
+    // Checked before anything is written: the folder check reads the disk, and a bad folder
+    // must not leave an owner behind with a half set up company.
+    const setup = parseSetupCompany(body.company);
     const company = await getCompany();
     if (await getOwner(company.id)) throw conflict('already_set_up', 'This Nightshift already has an owner.');
     const { chief } = await getAgents(company.id);
@@ -38,6 +42,7 @@ export function authRouter() {
         await ensureThread(client, { companyId: company.id, ownerId: member.id, chiefId: chief.id });
         const who = { company_id: company.id, actor_type: 'member', actor_id: member.id, subject_type: 'member', subject_id: member.id };
         await logEvent({ ...who, kind: 'owner.created', details: {} }, client);
+        await applyCompanySetup(client, { companyId: company.id, memberId: member.id, setup });
         const setCookie = await createSession({ company_id: company.id, member_id: member.id }, client);
         await logEvent({ ...who, kind: 'session.login', details: {} }, client);
         return setCookie;

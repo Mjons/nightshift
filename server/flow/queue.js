@@ -7,9 +7,8 @@
 // stay queued until the owner deals with it and presses Retry. Nothing falls back to a key.
 import { query, tx } from '../db/pool.js';
 import { config } from '../config.js';
-import { env, resolveFromRoot } from '../env.js';
 import { logEvent } from '../events/log.js';
-import { getCompanyById, getAgents, openNeedsYou, postMessage } from './company.js';
+import { getCompanyById, getAgents, openNeedsYou, postMessage, companyFolder, isHighSignal } from './company.js';
 import { runAgent, plainError, STOP_AND_ASK } from './runs.js';
 import { validateApplicantPage, validateGeneralDraft } from './shapes.js';
 import { track } from './background.js';
@@ -48,9 +47,11 @@ export function queueIdle(companyId) {
 
 async function drain(companyId) {
   for (;;) {
+    // A task whose agent is retired is never picked: it stays queued, on the record, unrun.
     const { rows } = await query(
-      `select t.* from task t join brief b on b.id = t.brief_id
+      `select t.* from task t join brief b on b.id = t.brief_id join agent a on a.id = t.owner_agent_id
         where t.company_id = $1 and t.state = 'queued' and b.state in ('confirmed', 'completed')
+          and not a.retired
         order by t.created_at, t.id limit 1`,
       [companyId]);
     if (!rows[0]) return;
@@ -63,13 +64,15 @@ async function drain(companyId) {
 const RUN_RUNGS = new Set(RUNGS);
 
 /** What a task's type needs: purpose, validator, input and labels. */
-async function taskPlan(task, brief, agent, typeRow) {
+async function taskPlan(company, task, brief, agent, typeRow) {
   const briefFields = {
     goal: brief.goal, done_looks_like: brief.done_looks_like, limits: brief.limits,
     check_in: brief.check_in, access_needed: brief.access_needed,
   };
   const lessons = Array.isArray(agent.lessons) ? agent.lessons.filter((x) => typeof x === 'string').slice(-10) : [];
-  const sampleDir = resolveFromRoot(env('SAMPLE_PROJECT_DIR'));
+  const sampleDir = companyFolder(company);
+  // Web search only when the owner turned it on for the company and the work type allows it.
+  const companySearch = company.web_search === true;
   const label = task.subject_label || task.subject_ref;
 
   if (typeRow.key === 'applicant_review') {
@@ -85,7 +88,7 @@ async function taskPlan(task, brief, agent, typeRow) {
         worker_name: agent.name || '',
         lessons,
         sample_dir: sampleDir,
-        web_search: ar.web_search === true,
+        web_search: companySearch && ar.web_search === true,
         max_web_searches: Number(ar.max_web_searches) || 0,
       },
       reviewTitle: `Draft page: ${label}`,
@@ -112,7 +115,7 @@ async function taskPlan(task, brief, agent, typeRow) {
       worker_name: agent.name || '',
       lessons,
       sample_dir: sampleDir,
-      web_search: gd.web_search === true,
+      web_search: companySearch && gd.web_search === true,
       max_web_searches: Number(gd.max_web_searches) || 0,
     },
     reviewTitle: `Draft: ${title}`,
@@ -144,10 +147,17 @@ async function runTask(company, queued) {
   ]);
   // No trust record, or a rung this code does not know: run at the bottom rung.
   const rung = RUN_RUNGS.has(trustRow?.rung) ? trustRow.rung : 'shadow';
+  // Claimed in the gap between the pick and now by an agent that was retired: put it back.
+  if (agent?.retired) {
+    await query(`update task set state = 'queued', started_at = null where id = $1 and state = 'running'`, [task.id]);
+    return 'continue';
+  }
   await query('update task set rung = $2 where id = $1', [task.id, rung]);
-  const plan = await taskPlan(task, brief, agent, typeRow);
-
-  const r = await runAgent({
+  // Applicant review reads the High Signal sample. Anywhere else it fails closed, unrun.
+  const plan = typeRow.key === 'applicant_review' && !isHighSignal(company)
+    ? null
+    : await taskPlan(company, task, brief, agent, typeRow);
+  const r = plan ? await runAgent({
     company, agent,
     purpose: plan.purpose,
     rung,
@@ -156,7 +166,10 @@ async function runTask(company, queued) {
     taskId: task.id,
     maxTurns: plan.maxTurns,
     validate: plan.validate,
-  });
+  }) : {
+    status: 'failed', run_id: null, result: null,
+    error: { code: 'not_available', message: 'Applicant review is only part of the High Signal sample.' },
+  };
 
   if (r.status === 'blocked') return 'stop'; // recordCapHit already parked the task as blocked
 
@@ -197,7 +210,7 @@ async function runTask(company, queued) {
       }, client);
       await openNeedsYou(client, {
         companyId: company.id, kind: 'agent_error', taskId: task.id, agentId: agent.id,
-        title: plan.failTitle,
+        title: plan?.failTitle || `Could not run: ${task.subject_label || task.subject_ref}`,
         body: { code: r.error.code, message: plainError(r.error), error: r.error, task_id: task.id },
       });
       await maybeCompleteBrief(company.id, task.brief_id, client);

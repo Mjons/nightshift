@@ -13,6 +13,7 @@ import { guideRouter } from './routes/guide.js';
 import { devRouter } from './routes/dev.js';
 import { loadMapRouter } from './routes/loadmap.js';
 import { keyringRouter } from './routes/keyring.js';
+import { companyRouter } from './routes/company.js';
 import { HttpError, notFound } from './routes/http.js';
 import { streamHandler } from './sse.js';
 
@@ -55,6 +56,7 @@ export function createApp() {
   api.use(devRouter());
   api.use(loadMapRouter());
   api.use(keyringRouter());
+  api.use(companyRouter());
   api.use((req, res, next) => next(notFound('No such endpoint.')));
   app.use('/api', api);
 

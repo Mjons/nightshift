@@ -15,6 +15,7 @@ import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
 import { now } from '../clock.js';
 import { decryptSecret, KeyringError } from './crypto.js';
+import { usesSampleData } from './company.js';
 
 export const RUNGS = Object.freeze(['shadow', 'copilot', 'solo', 'silent']);
 const ACTING_RUNGS = new Set(['copilot', 'solo', 'silent']);
@@ -27,6 +28,8 @@ export const ACTION_TYPES = Object.freeze({
     scope_label: 'Status only',
     tool: 'mcp__highsignal__request_mark_reviewed',
     task_type: 'applicant_review',
+    // It changes the sample applications database, which only the High Signal sample has.
+    highsignal_only: true,
   }),
 });
 
@@ -42,6 +45,15 @@ const DB_TIMEOUT_MS = 5000;
 class ActionError extends Error {}
 
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+
+const NOT_THIS_COMPANY = 'That action is only part of the High Signal sample, so it was not run.';
+
+/** False when the action is tied to the High Signal sample and this company is not that. */
+async function allowedHere(action, company, client) {
+  const def = actionDef(action);
+  if (!def?.highsignal_only) return true;
+  return usesSampleData(company, client);
+}
 const shortStr = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 
 /** Keeps only the params an action defines, as short strings. Unknown actions keep nothing. */
@@ -113,7 +125,8 @@ export async function recordRequestedActions(client, { company, task, typeKey, a
       ...base, kind: 'action.requested',
       details: { pending_action_id: pa.id, action: pa.action, summary: summaryOf(action, params) },
     }, client);
-    const refused = checkRequest(action, params, { typeKey, subjectRef: task.subject_ref });
+    const refused = checkRequest(action, params, { typeKey, subjectRef: task.subject_ref })
+      || (!(await allowedHere(action, company, client)) ? NOT_THIS_COMPANY : null);
     if (refused) await failAction(client, company, pa, refused);
     else waiting.push(pa);
   }
@@ -260,7 +273,8 @@ export async function performAction(client, { company, pendingActionId }) {
     return failAction(client, company, pa, 'The agent is no longer trusted to act without review, so this action was not run.');
   }
 
-  const refused = checkRequest(pa.action, pa.params, { typeKey: task.type_key, subjectRef: task.subject_ref });
+  const refused = checkRequest(pa.action, pa.params, { typeKey: task.type_key, subjectRef: task.subject_ref })
+    || (!(await allowedHere(pa.action, company, client)) ? NOT_THIS_COMPANY : null);
   if (refused) return failAction(client, company, pa, refused);
 
   const grant = await findLiveGrant(client, {

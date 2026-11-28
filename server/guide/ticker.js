@@ -64,7 +64,8 @@ async function tickCompany(company) {
   const started = await step('day', () => startDay(company));
   if (started) {
     await step('daily question', () => hooks.askDailyQuestion(company));
-    // Day 1 is the Phase 0 sitting with its six applicants; the feed starts on day 2.
+    // Day 1 is the Phase 0 sitting with its six applicants; the feed starts on day 2. The feed
+    // and the standing poll check the template themselves: outside High Signal they do nothing.
     if (await pastDayOne(company, started)) await step('sample feed', () => hooks.feedSample(company));
   }
   await step('standing briefs', () => hooks.pollStanding(company));

@@ -111,8 +111,25 @@ export function draftPage(a) {
 }
 
 export function draftBrief(input = {}) {
+  // High Signal wording only for that template (older callers without one ran only High Signal).
+  const highSignal = input.template === undefined || input.template === null || input.template === 'highsignal';
+  const folder = highSignal ? 'The High Signal project folder (read only)' : 'The company folder (read only)';
+  const access = input.web_search === false ? `${folder}.` : `${folder}, web search.`;
   // A brief for a Load Map item is about that item, not applicant review.
   const item = input.item && typeof input.item === 'object' ? input.item : null;
+  if (!highSignal && !(item && item.title)) {
+    // No item: word the brief from the answer itself. Applicant review is not on offer here.
+    const said = String(input.answer || '').replace(/\s+/g, ' ').trim().slice(0, 150) || 'what you described';
+    return {
+      say: `${TAG}Here is the brief. Read it, change what is off, then confirm.`,
+      matched_answer: true,
+      goal: `A first draft of: ${said}.`,
+      done_looks_like: 'One draft in Needs You that you can use or edit.',
+      limits: 'Draft only. Nothing is sent to anyone. Mark anything unverified.',
+      check_in: 'The draft lands in Needs You when it is done.',
+      access_needed: access,
+    };
+  }
   if (item && item.title) {
     const t = String(item.title).replace(/\s+/g, ' ').trim().slice(0, 150);
     const worker = String(input.worker_name || 'the Drafter').slice(0, 40);
@@ -123,7 +140,7 @@ export function draftBrief(input = {}) {
       done_looks_like: `One draft in Needs You that you can use or edit.`,
       limits: 'Draft only. Nothing is sent to anyone. Mark anything unverified.',
       check_in: 'The draft lands in Needs You when it is done.',
-      access_needed: 'The High Signal project folder (read only), web search.',
+      access_needed: access,
     };
   }
   const answer = typeof input.answer === 'string' ? input.answer : '';

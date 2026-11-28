@@ -133,7 +133,7 @@ const takeApplicants = (n) => APPLICANTS.slice(nextApplicant, (nextApplicant += 
 async function makeCompany({ rung = 'shadow' } = {}) {
   const slug = 'trust-' + crypto.randomBytes(4).toString('hex');
   const { rows: [company] } = await q(
-    `insert into company (name, slug, timezone) values ($1, $2, 'America/Toronto') returning *`, ['Test ' + slug, slug]);
+    `insert into company (name, slug, timezone, template, web_search) values ($1, $2, 'America/Toronto', 'highsignal', true) returning *`, ['Test ' + slug, slug]);
   const { rows: [owner] } = await q(
     `insert into member (company_id, name, role, password_hash) values ($1, 'Sam', 'owner', 'x') returning *`, [company.id]);
   const agent = async (kind, playbook, name) => (await q(

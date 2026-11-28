@@ -5,14 +5,14 @@ import { dailyQuestionOpen } from './daily.js';
 import { listItems, loadMapStatus } from './loadmap.js';
 import { loadMapCounts } from './chat.js';
 
-/** Every worker (never Chief), oldest first, with rungs read from the trust table. */
+/** Every worker (never Chief, never a retired one), oldest first, with rungs from the trust table. */
 export async function listAgents(companyId) {
   const [{ rows: agents }, { rows: trust }] = await Promise.all([
     query(
       `select a.id, a.name, a.specialist, a.status, t.key as type_key, t.label as type_label,
               (select count(*)::int from task k where k.owner_agent_id = a.id and k.result is not null) as tasks_done
          from agent a left join task_type t on t.id = a.task_type_id
-        where a.company_id = $1 and a.kind = 'worker'
+        where a.company_id = $1 and a.kind = 'worker' and not a.retired
         order by a.created_at, a.id`, [companyId]),
     query(
       `select r.agent_id, t.key as type_key, t.label as type_label, r.rung, r.streak

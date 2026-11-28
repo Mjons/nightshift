@@ -1,12 +1,16 @@
 // The brief: the owner's answer (or a Load Map item handed off) becomes a Chief draft, the owner
 // edits and confirms it. Confirming an applicant review brief turns it into one task per new
-// applicant (Phase 0, and the brief keeps standing). Confirming a brief for a Load Map item turns
-// it into exactly one task for that item.
+// applicant (Phase 0, High Signal only, and the brief keeps standing). Confirming a brief for a
+// Load Map item turns it into exactly one task for that item. Any company that is not the High
+// Signal sample starts day one that way too: the first answer becomes a Load Map item, handed off.
 import { query, tx, samplePool } from '../db/pool.js';
 import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
+import { now } from '../clock.js';
 import { HttpError, conflict, notFound } from '../routes/http.js';
-import { getCompanyById, getAgents, getOwner, getTaskType, openNeedsYou, postMessage } from './company.js';
+import {
+  getCompanyById, getAgents, getOwner, getTaskType, openNeedsYou, postMessage, isHighSignal,
+} from './company.js';
 import { runAgent, plainError } from './runs.js';
 import { validateBriefDraft, BRIEF_FIELDS } from './shapes.js';
 import { kickQueue, maybeCompleteBrief } from './queue.js';
@@ -28,9 +32,21 @@ export const DAY_ONE_TASK = {
   description: 'For each new applicant, draft one page that checks the application against the three published entry rules. A person decides. Nothing is sent.',
 };
 
+export const GENERAL_TYPE = 'general';
+
+/** The Drafter's catch-all work, and a blank company's day-one task (C.3). */
+export const GENERAL_TASK = Object.freeze({
+  key: GENERAL_TYPE,
+  label: 'General drafting',
+  description: 'Draft what the owner described. Nothing is sent to anyone.',
+});
+
+const NOT_HIGH_SIGNAL = 'Applicant review is only part of the High Signal sample.';
+
 /** The task description Chief writes a brief for: the applicant task, or a general draft of a type. */
 export function taskFor(taskType) {
   if (!taskType || taskType.key === APPLICANT_TYPE) return DAY_ONE_TASK;
+  if (taskType.key === GENERAL_TYPE) return { ...GENERAL_TASK };
   const label = taskType.label || 'General drafting';
   return {
     key: taskType.key,
@@ -78,15 +94,110 @@ async function unlockModules(client, companyId) {
 
 /** The worker a type's tasks go to: its specialist, else the generalist for its playbook, else the Drafter. */
 export async function workerForType(client, companyId, taskType) {
+  // Retired agents never take work, so neither path may return one.
   if (taskType?.specialist_agent_id) {
-    const { rows } = await client.query('select * from agent where id = $1 and company_id = $2', [taskType.specialist_agent_id, companyId]);
+    const { rows } = await client.query(
+      'select * from agent where id = $1 and company_id = $2 and not retired', [taskType.specialist_agent_id, companyId]);
     if (rows[0]) return rows[0];
   }
   const { rows } = await client.query(
-    `select * from agent where company_id = $1 and kind = 'worker' and playbook = any($2)
+    `select * from agent where company_id = $1 and kind = 'worker' and playbook = any($2) and not retired
       order by (playbook = $3) desc, specialist, created_at limit 1`,
     [companyId, [taskType?.playbook || 'general-draft', 'general-draft'], taskType?.playbook || 'general-draft']);
   return rows[0] || null;
+}
+
+/** A task type by key, made on the fly (general-draft playbook) the first time it is seen. */
+export async function ensureTaskType(client, companyId, key, label) {
+  await client.query(
+    `insert into task_type (company_id, key, label, playbook, created_at)
+     values ($1, $2, $3, 'general-draft', $4) on conflict (company_id, key) do nothing`,
+    [companyId, key, label, now()]);
+  const { rows: [t] } = await client.query('select * from task_type where company_id = $1 and key = $2', [companyId, key]);
+  return t;
+}
+
+/**
+ * The Load Map hand-off, inside the caller's transaction: a brief in drafting for this item, for
+ * the item's type (general when it has none), owned by the type's specialist or the Drafter. The
+ * item is marked handed off and Chief says the Phase 0 line. The caller starts draftBrief after
+ * commit. `sourceAnswer` overrides what the brief records as its source (default title + detail).
+ * -> the brief id
+ */
+export async function startItemBrief(client, { companyId, memberId, chiefId, item, sourceAnswer }) {
+  const key = item.type_key || GENERAL_TYPE;
+  const label = item.type_label || (key === GENERAL_TYPE ? GENERAL_TASK.label : item.title.slice(0, 60));
+  const taskType = await ensureTaskType(client, companyId, key, label);
+  const worker = await workerForType(client, companyId, taskType);
+  if (!worker) throw conflict('no_worker', 'There is no worker to take this yet.');
+  // Every worker has a rung for every type it runs; a new type starts at Shadow.
+  await client.query(
+    `insert into trust (company_id, agent_id, task_type_id, rung, streak)
+     values ($1, $2, $3, 'shadow', 0) on conflict (agent_id, task_type_id) do nothing`,
+    [companyId, worker.id, taskType.id]);
+
+  const source = sourceAnswer ?? (item.detail ? `${item.title}\n\n${item.detail}` : item.title);
+  const { rows: [brief] } = await client.query(
+    `insert into brief (company_id, task_type_id, created_by_member_id, source_answer, state, load_item_id, worker_agent_id)
+     values ($1, $2, $3, $4, 'drafting', $5, $6) returning id`,
+    [companyId, taskType.id, memberId, source, item.id, worker.id]);
+  await client.query(
+    `update load_item set state = 'handed_off', bucket = 'hand_off', brief_id = $2, updated_at = $3 where id = $1`,
+    [item.id, brief.id, now()]);
+  await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId,
+    kind: 'loadmap.item_handed_off', subject_type: 'load_item', subject_id: item.id,
+    details: { brief_id: brief.id, type: key },
+  }, client);
+  await postMessage(client, { companyId, authorType: 'agent', authorId: chiefId, body: LINES.answered });
+  return brief.id;
+}
+
+export const ITEM_TITLE_MAX = 80;
+
+/** A short title from the owner's words: one line, at most 80 characters, cut at a word. */
+export function shortTitle(text, max = ITEM_TITLE_MAX) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (s.length <= max) return s;
+  const cut = s.slice(0, max + 1);
+  const space = cut.lastIndexOf(' ');
+  // A single very long word has no place to cut, so it is cut hard.
+  const out = space >= Math.floor(max / 3) ? cut.slice(0, space) : s.slice(0, max);
+  return out.replace(/[\s,;:.\-]+$/, '') || s.slice(0, max);
+}
+
+/** The template's day-one task type key from config. High Signal is applicant review. */
+export function dayOneKey(company) {
+  const fromConfig = config.templates?.[company?.template]?.day_one_task;
+  if (typeof fromConfig === 'string' && fromConfig) return fromConfig;
+  return isHighSignal(company) ? APPLICANT_TYPE : GENERAL_TYPE;
+}
+
+/**
+ * Day one for any company that is not on the High Signal applicant path (C.3): the answer
+ * becomes a Load Map item, handed off to the Drafter exactly like a Load Map hand-off.
+ * Inside the answer transaction. -> the brief id
+ */
+async function answerAsHandOff(client, { companyId, memberId, chief, text }) {
+  await postMessage(client, { companyId, authorType: 'member', authorId: memberId, body: text });
+  const answered = await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId,
+    kind: 'owner.answered', details: { text },
+  }, client);
+  await unlockModules(client, companyId);
+  const at = now();
+  const title = shortTitle(text);
+  const { rows: [item] } = await client.query(
+    `insert into load_item (company_id, title, detail, bucket, type_key, type_label, source, source_event_id,
+                            state, created_at, updated_at)
+     values ($1, $2, $3, 'hand_off', $4, $5, 'answer', $6, 'open', $7, $7) returning *`,
+    [companyId, title, text, GENERAL_TYPE, GENERAL_TASK.label, answered?.id ?? null, at]);
+  await logEvent({
+    company_id: companyId, actor_type: 'member', actor_id: memberId,
+    kind: 'loadmap.item_added', subject_type: 'load_item', subject_id: item.id,
+    details: { title, bucket: 'hand_off', source: 'answer' },
+  }, client);
+  return startItemBrief(client, { companyId, memberId, chiefId: chief.id, item, sourceAnswer: text });
 }
 
 /** The owner's answer to Chief's first question. Starts the brief draft in the background. */
@@ -95,6 +206,12 @@ export async function answerQuestion({ companyId, memberId, text }) {
     const chief = await lockChief(client, companyId);
     if (!chief?.name) throw conflict('wrong_stage', 'Name Chief first.');
     if (await briefExists(client, companyId, ACTIVE_STATES)) throw conflict('busy', 'There is already a brief.');
+    const company = await getCompanyById(companyId, client);
+    // Only the High Signal sample starts with applicant review. Everyone else starts with a
+    // general hand-off of what they said, and never touches the sample applications.
+    if (!(isHighSignal(company) && dayOneKey(company) === APPLICANT_TYPE)) {
+      return answerAsHandOff(client, { companyId, memberId, chief, text });
+    }
     const taskType = await getTaskType(companyId, DAY_ONE_TASK.key, client);
     const worker = taskType ? await workerForType(client, companyId, taskType) : null;
 
@@ -249,7 +366,11 @@ export async function confirmBrief({ companyId, memberId, briefId }) {
     [briefId, companyId]);
   if (!peek) throw notFound('No such brief.');
   // A brief from before task types were stored is the Phase 0 applicant brief.
-  if (!peek.key || peek.key === APPLICANT_TYPE) return confirmApplicantBrief({ companyId, memberId, briefId });
+  if (!peek.key || peek.key === APPLICANT_TYPE) {
+    // Fail closed: only the High Signal sample may read the applications database.
+    if (!isHighSignal(await getCompanyById(companyId))) throw conflict('not_available', NOT_HIGH_SIGNAL);
+    return confirmApplicantBrief({ companyId, memberId, briefId });
+  }
   return confirmItemBrief({ companyId, memberId, briefId });
 }
 
@@ -322,9 +443,11 @@ async function confirmItemBrief({ companyId, memberId, briefId }) {
     const { chief } = await getAgents(companyId, client);
     const { rows: [taskType] } = await client.query('select * from task_type where id = $1', [brief.task_type_id]);
     // The specialist may have been named after the brief was drafted; it takes the work if so.
-    const worker = brief.worker_agent_id && !taskType.specialist_agent_id
-      ? (await client.query('select * from agent where id = $1', [brief.worker_agent_id])).rows[0]
-      : await workerForType(client, companyId, taskType);
+    const drafted = brief.worker_agent_id && !taskType.specialist_agent_id
+      ? (await client.query('select * from agent where id = $1 and not retired', [brief.worker_agent_id])).rows[0]
+      : null;
+    const worker = drafted || await workerForType(client, companyId, taskType);
+    if (!worker) throw conflict('no_worker', 'There is no worker to take this yet.');
     const { rows: [item] } = await client.query(
       'select id, title from load_item where id = $1 and company_id = $2', [brief.load_item_id, companyId]);
 

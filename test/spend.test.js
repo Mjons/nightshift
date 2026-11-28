@@ -159,6 +159,8 @@ test('blocked tasks resume after raise_cap, and runs get the right budget', asyn
   });
 
   // The seeded High Signal company: give it an owner, a thread and a confirmed brief with two tasks.
+  // Applicant review runs only for the High Signal template, which setup would have set.
+  await query(`update company set template = 'highsignal', web_search = true where slug = 'high-signal'`);
   const hs = await company.getCompany();
   const { chief, worker } = await company.getAgents(hs.id);
   const tt = await company.getTaskType(hs.id, 'applicant_review');

@@ -2,6 +2,7 @@
 // logged on the way out with model, tokens and cost, and has its tool calls on the record.
 import { randomUUID } from 'node:crypto';
 import { query } from '../db/pool.js';
+import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
 import { checkSpend, recordCapHit } from './spend.js';
 
@@ -21,7 +22,25 @@ const PLAIN = {
   api_key_refused: 'Claude Code tried to use an API key instead of your Claude plan login, so Nightshift stopped. Sign in to Claude Code with your Claude plan, then press Try again. To bill a key on purpose, set auth.mode to "api_key" in config/nightshift.config.json.',
   sdk: 'Claude Code returned an error.',
   spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Try again.",
+  retired: 'This agent is retired and does not run.',
+  not_available: 'Applicant review is only part of the High Signal sample, so this task was not run.',
 };
+
+const CHIEF_PURPOSES = new Set(['chief_brief', 'chief_chat', 'chief_loadmap']);
+
+/**
+ * What every Chief run is told about the company (C.3): its name, what it does, the template
+ * (so High Signal wording appears only for High Signal) and whether a worker may search the web.
+ * Values the caller already set win.
+ */
+export function chiefCompanyInput(company) {
+  return {
+    company_name: company?.name || '',
+    company_description: company?.description || '',
+    template: company?.template === 'highsignal' ? 'highsignal' : 'blank',
+    web_search: company?.web_search === true && config.general_draft?.web_search === true,
+  };
+}
 
 /**
  * Errors where every further run would hit the same wall. The queue stops and asks instead of
@@ -85,6 +104,12 @@ const short = (s, n = 200) => (typeof s === 'string' ? s.slice(0, n) : '');
  *   { status: 'failed', run_id, result, error }>}
  */
 export async function runAgent({ company, agent, purpose, rung, input, subject, taskId = null, maxTurns, timeoutMs, validate }) {
+  // A retired agent is kept for history only. Refuse before anything is spent or logged as a run.
+  if (agent?.retired === true) {
+    const error = { code: 'retired', message: PLAIN.retired };
+    return { status: 'failed', run_id: null, result: failure(null, error.code, error.message), error };
+  }
+  if (CHIEF_PURPOSES.has(purpose)) input = { ...chiefCompanyInput(company), ...input };
   const check = await checkSpend(company, agent);
   if (check.blocked) {
     await recordCapHit({ company, agent, check, taskId });
