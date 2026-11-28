@@ -16,10 +16,18 @@ const PLAIN = {
   invalid_output: "The agent's answer did not have the right shape, so nothing was stored.",
   timeout: 'The run took too long and was stopped.',
   crashed: 'The agent stopped unexpectedly.',
-  rate_limit: 'Claude is busy right now. Wait a few minutes, then press Retry.',
+  rate_limit: 'Claude reported a usage limit. Nothing was switched to an API key. Wait a while, then press Retry.',
+  plan_limit: 'Your Claude plan hit its usage limit. Nothing was switched to an API key or paid extra usage. Wait for the limit to reset, then press Retry.',
+  api_key_refused: 'Claude Code tried to use an API key instead of your Claude plan login, so Nightshift stopped. Sign in to Claude Code with your Claude plan, then press Retry. To bill a key on purpose, set auth.mode to "api_key" in config/nightshift.config.json.',
   sdk: 'Claude Code returned an error.',
   spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Retry.",
 };
+
+/**
+ * Errors where every further run would hit the same wall. The queue stops and asks instead of
+ * failing task after task, and nothing ever falls back to another credential (AGENTS.md).
+ */
+export const STOP_AND_ASK = Object.freeze(['auth', 'api_key_refused', 'plan_limit', 'rate_limit']);
 
 /** One plain sentence for the owner, by error code. The raw message stays in the item body. */
 export function plainError(error) {

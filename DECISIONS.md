@@ -48,9 +48,15 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **What:** Every run logs the SDK's cost estimate. Caps: $10 a day for the company, $5 per agent, $1.50 per run, all in `config/nightshift.config.json`. At a cap the queue stops and asks in Needs You.
 - **Why it matters on the plan login:** since June 15, 2026 Agent SDK usage on a subscription draws from a monthly Agent SDK credit that is separate from interactive limits. No extra cash, but not unlimited. The logged dollar figure is an API-price estimate, not a bill.
 
-### 11. `ANTHROPIC_API_KEY`
-- **What:** `npm run doctor` fails if the variable is set (override: `NIGHTSHIFT_ALLOW_API_KEY=1`). `npm start` warns loudly, and the app shows a warning while a key is in use. Each run logs which credential the SDK used.
-- **Why:** Phase 0 runs on the Claude plan login. A stray key would silently bill the API.
+### 11. API keys and plan limits (updated for the rule added 2026-11-28)
+- **Rule (AGENTS.md):** if the plan login hits its limit, stop and ask. Never switch to an API key on your own.
+- **How the app does it:**
+  - Claude Code never receives `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_USE_*` from Nightshift's environment.
+  - If Claude Code still reports an API key as its credential (for example a Console login on the machine), the run is stopped before the first model request and the queue asks in Needs You (`api_key_refused`).
+  - A plan limit (`plan_limit`, `rate_limit`) or the account sliding into paid extra usage stops the queue the same way. Tasks stay queued. Retry resumes them.
+  - `npm run doctor` fails if `ANTHROPIC_API_KEY` is set, and its test call follows the same refusal.
+- **The only switch:** `auth.mode: "api_key"` (and `auth.allow_overage`) in `config/nightshift.config.json`, set by Michael.
+- **Not verified on a real login:** whether a plan login reports `oauth` or `none` as its credential source. Both are treated as "not a key".
 
 ### 12. Chief when the answer is not about applications
 - **What:** Phase 0 can run exactly one task type. If the owner's answer to the first question is about something else, Chief says so plainly, keeps the answer in the log for the Load Map, and drafts the application review brief.
@@ -65,3 +71,30 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 ### 15. Server listens on 127.0.0.1 only
 - **What:** Not reachable from the network. One owner, password login, session cookie, a custom header on every write.
 - **Changes in Phase 2** when the team joins and it moves to a hosted server.
+
+### 16. The `StructuredOutput` tool
+- **What:** The SDK returns a structured answer by having the model call an internal tool named `StructuredOutput`. The gate allows exactly that name at both rungs, so Chief has "no tools except handing back its answer".
+
+### 17. The agent never sees an applicant's email address
+- **What:** `get_applicant` and `list_applicants` leave `email` out.
+- **Why:** The agent has no use for it, and it cannot contact anyone.
+
+### 18. The gate is stricter than the spec list
+- **What:** Red-line matching also catches accept, reject, approve, contact, publish, push, fetch, http, shell, exec, sql and similar words in a tool name. Files that look like secrets (`.env`, keys, credentials) are denied even inside the readable folder.
+- **Watch:** a folder-wide Grep can still surface text from such files. Check this before pointing the agent at the real High Signal folder.
+
+### 19. Server choices the spec left open
+- A spend cap hit while Chief drafts a brief fails that draft and asks in Needs You. Retry redraws it.
+- Chat failures are posted as a notice in the thread.
+- A page must carry the applicant id of its own task, or it is refused.
+- On startup, tasks left running go back to queued, and blocked tasks resume if today's cap allows.
+- The server checks the Host header as well as binding to 127.0.0.1.
+- Login allows 5 tries a minute.
+
+### 20. Worktrees: what happened on the first build
+- **Rule (AGENTS.md):** one git worktree and branch per worker agent, never two agents in one checkout.
+- **What happened:** the rule arrived after the four Phase 0 workers had started in one folder, each on its own files. They were allowed to finish. Their work is in four separate commits. Every agent after that (starting with the reviewer) ran in its own worktree and branch.
+
+### 21. Review before showing
+- **Rule (AGENTS.md):** a reviewer on a different model than the author runs the app and walks the "done when" test.
+- **Phase 0:** authors were Opus 5.5 workers and the Fable 5.2 lead. The reviewer was Sonnet 5.5. There was no Claude login in the build workspace, so the reviewer walked the test with simulated agent runs. The first live agent run happens on Laptop Beast.

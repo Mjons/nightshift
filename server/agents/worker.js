@@ -31,13 +31,28 @@ const AUTH_ERRORS = new Set([
 export const AUTH_MESSAGE = 'Claude Code is not signed in on this computer, or the sign-in cannot be used. '
   + 'Open the Claude Code panel in VS Code and sign in, or run "claude" in a terminal and type /login. Then retry.';
 
-/** Claude Code's environment: ours minus every database URL and secret, and any PG* variable. */
-export function sdkEnv(source = process.env) {
+// Credentials that would make Claude Code bill something other than the Claude plan login.
+// AGENTS.md: never switch to an API key on our own. These only pass through when the owner
+// has set auth.mode to "api_key" in config/nightshift.config.json.
+const KEY_ENV = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']);
+const isKeyEnv = (K) => KEY_ENV.has(K) || K.startsWith('CLAUDE_CODE_USE_');
+
+/** apiKeySource values that mean "an API key", as opposed to the plan login ('oauth') or nothing ('none'). */
+export function isApiKeySource(source) {
+  return typeof source === 'string' && source !== '' && source !== 'oauth' && source !== 'none';
+}
+
+/**
+ * Claude Code's environment: ours minus every database URL and secret, any PG* variable and,
+ * unless the owner switched API key mode on, every API key style credential.
+ */
+export function sdkEnv(source = process.env, { allowApiKey = false } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(source)) {
     if (v === undefined) continue;
     const K = k.toUpperCase();
     if (SDK_ENV_DROP.has(K) || K.startsWith('PG')) continue;
+    if (!allowApiKey && isKeyEnv(K)) continue;
     out[k] = v;
   }
   out.CLAUDE_AGENT_SDK_CLIENT_APP = 'nightshift/0.0.1';
@@ -114,7 +129,7 @@ export function buildSdkOptions(job, deps) {
     outputFormat: { type: 'json_schema', schema: schemaFor(job.purpose) },
     maxBudgetUsd: positive(job.max_budget_usd, DEFAULT_BUDGET_USD),
     maxTurns: Math.floor(positive(job.max_turns, DEFAULT_TURNS[job.purpose] || 4)),
-    env: sdkEnv(deps.env || process.env),
+    env: sdkEnv(deps.env || process.env, { allowApiKey: deps.allowApiKey === true }),
     stderr: deps.stderr,
     abortController: deps.abortController,
   };
@@ -221,6 +236,16 @@ export function mapOutcome(s) {
   const text = typeof result?.result === 'string' ? result.result : '';
   const fail = (code, message) => ({ ok: false, structured: null, text, error: { code, message }, usage });
 
+  // These two are checked before "aborted" because we abort the run ourselves when they happen.
+  if (s.keyRefused) {
+    return fail('api_key_refused', `Claude Code tried to use an API key (${s.keyRefused}) instead of the Claude plan login. Nightshift stopped the run before it sent anything.`);
+  }
+  if (s.planLimit) {
+    const when = s.planLimit.resetsAt ? ` It resets around ${new Date(s.planLimit.resetsAt * 1000).toISOString()}.` : '';
+    return fail('plan_limit', (s.planLimit.overage
+      ? 'The Claude plan limit is used up and the account moved to paid extra usage. Nightshift stopped the run.'
+      : 'The Claude plan hit its usage limit.') + when);
+  }
   if (s.aborted) return fail('timeout', 'The run was stopped before it finished.');
 
   const authHint = AUTH_ERRORS.has(s.assistantError) || s.authError;
@@ -302,6 +327,10 @@ async function runReal(job, ctx) {
   }
   const sdk = await import('@anthropic-ai/claude-agent-sdk');
   const { buildHighsignalServer } = await import('./tools-db.js');
+  // Only the owner turns these on, in config. Default: plan login only, no paid extra usage.
+  const { config } = await import('../config.js');
+  const allowApiKey = config.auth?.mode === 'api_key';
+  const allowOverage = config.auth?.allow_overage === true;
   const { systemPrompt, prompt } = buildPrompts(job);
   let stderrTail = '';
   const decisions = new Map();
@@ -311,12 +340,16 @@ async function runReal(job, ctx) {
     hook,
     systemPrompt,
     env: process.env,
+    allowApiKey,
     abortController,
     buildMcpServer: () => buildHighsignalServer(sdk),
     stderr: (d) => { stderrTail = (stderrTail + String(d)).slice(-4000); },
   });
 
-  const state = { job, result: null, assistantError: null, authError: null, thrown: null, aborted: false, initModel: null, policy };
+  const state = {
+    job, result: null, assistantError: null, authError: null, thrown: null, aborted: false, initModel: null, policy,
+    keyRefused: null, planLimit: null,
+  };
   let apiKeySource = null;
   let q;
   try {
@@ -326,6 +359,22 @@ async function runReal(job, ctx) {
       if (msg.type === 'system' && msg.subtype === 'init') {
         apiKeySource = msg.apiKeySource ?? null;
         state.initModel = msg.model || null;
+        // The init message arrives before the first model request. If Claude Code picked up an
+        // API key anyway (for example a Console login on this machine), stop here and ask.
+        if (!allowApiKey && isApiKeySource(apiKeySource)) {
+          state.keyRefused = apiKeySource;
+          abortController.abort();
+          break;
+        }
+      } else if (msg.type === 'rate_limit_event' && msg.rate_limit_info) {
+        // Plan limit reached, or the account slid into paid extra usage: stop and ask.
+        const info = msg.rate_limit_info;
+        const overage = info.isUsingOverage === true || info.overageInUse === true || info.rateLimitType === 'overage';
+        if (info.status === 'rejected' || (overage && !allowOverage)) {
+          state.planLimit = { resetsAt: Number(info.resetsAt) || null, type: info.rateLimitType || null, overage: overage && info.status !== 'rejected' };
+          abortController.abort();
+          break;
+        }
       } else if (msg.type === 'assistant' && msg.error) {
         state.assistantError = msg.error;
       } else if (msg.type === 'auth_status' && msg.error) {

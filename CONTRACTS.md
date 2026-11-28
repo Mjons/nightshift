@@ -1,16 +1,14 @@
 # Nightshift Phase 0: build contracts
 
-The lead wrote this. Workers build against it. If something here is wrong or missing, say so in your final report instead of quietly diverging.
+Interfaces between the parts of Nightshift. The lead wrote this and workers build against it. If something here is wrong or missing, say so in your report.
 
-## 0. Ground rules
+## 0. Rules
 
-- **JavaScript only. ESM (`"type": "module"`). No TypeScript, no JSX outside `client/`.**
-- Node 20+. Must run on **Windows 11** (the target) and Linux (where we test). No shell-isms in npm scripts, no bash. Use `path.join`, `spawn(cmd, [args])` without `shell: true`, handle paths with spaces.
-- **No new npm dependencies.** Installed: express 5, pg, zod 4, react 19, react-dom, vite 7, @vitejs/plugin-react, @fontsource/space-grotesk, @fontsource/ibm-plex-mono, @anthropic-ai/claude-agent-sdk 0.3.332. If you truly need another, stop and say so in your report.
-- **Secrets:** DB URLs live in `.env` (git-ignored). Never print them, never log them, never put them in errors sent to the browser.
-- **Stay in your files.** Each worker owns the files listed for it in section 9. Do not edit another worker's files or the lead's files (`CONTRACTS.md`, `package.json`, `server/env.js`, `server/config.js`, `server/db/pool.js`, `server/events/log.js`, `server/db/migrations/*`, `sample/highsignal/*`, `config/*`, `test/helpers/testdb.js`). Need a change there? Put it in your report.
-- Comments explain why, not what. Plain words. No em dashes in any user-facing copy.
-- Red line, non-negotiable: **no agent accepts, rejects or contacts an applicant.** Never use `bypassPermissions`.
+Standing rules live in `AGENTS.md` and nowhere else. Read it first. This file only describes interfaces.
+
+Files only the lead edits: `AGENTS.md`, `CLAUDE.md`, `CONTRACTS.md`, `DECISIONS.md`, `package.json`, `server/env.js`, `server/config.js`, `server/db/pool.js`, `server/events/log.js`, `server/db/migrations/*`, `sample/highsignal/*`, `config/*`, `test/helpers/testdb.js`. Each worker owns the files listed for it in section 9.
+
+Installed packages: express 5, pg, zod 4, react 19, react-dom, vite 7, @vitejs/plugin-react, @fontsource/space-grotesk, @fontsource/ibm-plex-mono, @anthropic-ai/claude-agent-sdk 0.3.332.
 
 ## 1. Shared modules (already written, import them)
 
@@ -133,7 +131,8 @@ Child env: copy of `process.env` **minus** `DATABASE_URL`, `ADMIN_DATABASE_URL`,
   structured,            // validated object or null
   text,                  // final text
   error,                 // null or { code, message }
-                         // code: 'auth'|'budget'|'max_turns'|'invalid_output'|'timeout'|'crashed'|'rate_limit'|'sdk'
+                         // code: 'auth'|'api_key_refused'|'plan_limit'|'rate_limit'|'budget'|'max_turns'|
+                         //       'invalid_output'|'timeout'|'crashed'|'sdk'
   usage: { model, tokens_in, tokens_out, tokens_cache_read, tokens_cache_write,
            cost_usd, web_searches, num_turns, duration_ms },
   tool_calls: [ { tool, decision: 'allow'|'deny', reason, red_line, input_summary } ],
@@ -172,7 +171,9 @@ SDK options at **Shadow** (this replaces `plan` mode, see DECISIONS.md):
 - The hook returns `{ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow'|'deny', permissionDecisionReason } }`.
 - Do **not** pass `canUseTool` at Shadow: with `dontAsk` it is never reached and the SDK warns. `rungs.js` keeps a clearly marked stub for Co-pilot, where `canUseTool` posts to Needs You.
 - `web_search: false` removes `WebSearch` from `tools` and `allowedTools`.
-- Rung `none` (Chief): `tools: []`, no MCP servers, `permissionMode: 'dontAsk'`, same hook (denies everything), `outputFormat` for the purpose.
+- Rung `none` (Chief): `tools: []`, no MCP servers, `permissionMode: 'dontAsk'`, same hook, `outputFormat` for the purpose.
+- The SDK hands back structured answers through an internal tool called `StructuredOutput`. Both rungs allow exactly that one extra tool name, so rung `none` denies everything else.
+- Credentials: unless `config.auth.mode` is `api_key`, the Claude Code subprocess env drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_USE_*`, and a run whose init message reports an API key source is stopped before the first model request (`api_key_refused`). A `rate_limit_event` that is `rejected`, or that shows paid extra usage in use (unless `config.auth.allow_overage`), stops the run (`plan_limit`).
 - DB tools are `list_applicants({ status? })` and `get_applicant({ id })`, built with `tool()` and zod, running in the worker process on `SAMPLE_DATABASE_URL`. No free-form SQL tool.
 - Result handling: read the `result` message. `subtype === 'success'` -> `structured_output` (validate it; fall back to parsing JSON from `result` text). Usage: sum `modelUsage[*]` (`inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`, `webSearchRequests`) and use `total_cost_usd`. `error_max_budget_usd` -> `budget`, `error_max_turns` -> `max_turns`. An assistant message with `error: 'authentication_failed'` (or billing/oauth errors) -> `auth` with a message telling the owner to log in to Claude Code on this machine. The init system message carries `apiKeySource`.
 
@@ -207,7 +208,7 @@ Runs go through one helper, `server/flow/runs.js`: spend check -> `agent.run.sta
 
 Spend (`server/flow/spend.js`): today's spend = sum of `cost_usd` on events since local midnight in the company's timezone. Caps come from `config` (`spend.company_daily_cap_usd`, `agents[playbook].daily_cap_usd`) plus today's `spend.cap_raised` amounts (a raise lifts the company cap and every agent cap by that amount for today). Before every run: if agent or company spend >= cap, do not run. Log `spend.cap_hit`, mark the task `blocked`, open one `spend_cap` Needs You item (never two open at once). Per run `max_budget_usd = min(spend.per_run_max_usd, remaining agent cap, remaining company cap)`.
 
-Task queue: one applicant run at a time per company, in order. A failed run marks that task `failed`, opens an `agent_error` item and the queue moves on. When every task for the brief is out of `queued`/`running`/`blocked`: brief -> `completed`, log `brief.completed`.
+Task queue: one applicant run at a time per company, in order. A failed run marks that task `failed`, opens an `agent_error` item and the queue moves on. The exceptions are `auth`, `api_key_refused`, `plan_limit` and `rate_limit`: the task goes back to `queued`, the queue stops, and one `agent_error` item (with `body.code`) asks the owner. `retry` on it resumes the queue. Nothing falls back to another credential. When every task for the brief is out of `queued`/`running`/`blocked`: brief -> `completed`, log `brief.completed`.
 
 On server start: tasks left `running` from a crash go back to `queued`; resume the queue if anything is queued. Agent `status` resets to `idle`.
 
@@ -258,6 +259,8 @@ State = {
 Brief = { id, state, goal, done_looks_like, limits, check_in, access_needed, chief_note, source_answer, created_at, confirmed_at, completed_at }
 Message = { id, author_type, author_id, author_name, kind, body, meta, created_at }
 InboxItem = { id, kind, title, state, resolution, created_at, resolved_at, task_id, subject_label, body }
+  // body for spend_cap and agent_error carries { code, message } (message is one plain sentence).
+  // resolution is the action name that resolved it.
 Task = { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at }
 EventRow = { id, ts, actor_type, actor_name, kind, subject_type, details, model, tokens_in, tokens_out, cost_usd }
 ```

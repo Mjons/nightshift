@@ -1,13 +1,14 @@
 // The task queue: one applicant run at a time per company, oldest task first.
 // A failed run fails only its task and the queue moves on. Two things stop the queue instead:
-// a spend cap (the next task would be refused too) and a sign-in problem (every task would fail
-// the same way, so they stay queued until the owner signs in and presses Retry).
+// a spend cap (the next task would be refused too) and a wall every task would hit the same way:
+// no sign-in, an API key where the plan login should be, or the plan's usage limit. Those tasks
+// stay queued until the owner deals with it and presses Retry. Nothing falls back to a key.
 import { query, tx } from '../db/pool.js';
 import { config } from '../config.js';
 import { env, resolveFromRoot } from '../env.js';
 import { logEvent } from '../events/log.js';
 import { getCompanyById, getAgents, openNeedsYou, postMessage } from './company.js';
-import { runAgent, plainError } from './runs.js';
+import { runAgent, plainError, STOP_AND_ASK } from './runs.js';
 import { validateApplicantPage } from './shapes.js';
 import { track } from './background.js';
 
@@ -101,19 +102,26 @@ async function runTask(company, queued) {
 
   if (r.status === 'blocked') return 'stop'; // recordCapHit already parked the task as blocked
 
-  if (r.status === 'failed' && r.error.code === 'auth') {
+  if (r.status === 'failed' && STOP_AND_ASK.includes(r.error.code)) {
+    const code = r.error.code;
+    const title = {
+      auth: 'Sign in to Claude Code',
+      api_key_refused: 'An API key was found. Nightshift did not use it',
+      plan_limit: 'Your Claude plan hit its limit',
+      rate_limit: 'Claude reported a usage limit',
+    }[code];
     await tx(async (client) => {
       await client.query(
         `update task set state = 'queued', started_at = null where id = $1 and state = 'running'`, [task.id]);
-      // One sign-in item is enough; a restart that hits the same wall must not pile up more.
+      // One item per kind of wall is enough; a restart that hits it again must not pile up more.
       const { rows } = await client.query(
         `select 1 from needs_you where company_id = $1 and kind = 'agent_error' and state = 'open'
-            and body->>'code' = 'auth' limit 1`, [company.id]);
+            and body->>'code' = $2 limit 1`, [company.id, code]);
       if (rows[0]) return;
       await openNeedsYou(client, {
         companyId: company.id, kind: 'agent_error', taskId: task.id, agentId: agent.id,
-        title: 'Sign in to Claude Code',
-        body: { code: 'auth', message: plainError(r.error), error: r.error, task_id: task.id },
+        title,
+        body: { code, message: plainError(r.error), error: r.error, task_id: task.id },
         extraDetails: { task_id: task.id, requeued: true },
       });
     });

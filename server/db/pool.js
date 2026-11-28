@@ -7,9 +7,16 @@ import { env } from '../env.js';
 
 const { Pool } = pg;
 
+// An idle connection can die (database restart, laptop sleep). Without a listener pg turns
+// that into an uncaught exception and the server falls over. The pool reconnects on next use.
+function quiet(p, label) {
+  p.on('error', (err) => console.error(`[db] idle ${label} connection lost: ${err.code || 'error'}`));
+  return p;
+}
+
 let _pool;
 export function pool() {
-  if (!_pool) _pool = new Pool({ connectionString: env('DATABASE_URL'), max: 10 });
+  if (!_pool) _pool = quiet(new Pool({ connectionString: env('DATABASE_URL'), max: 10 }), 'app');
   return _pool;
 }
 
@@ -36,12 +43,12 @@ export async function tx(fn) {
 export function adminPool(database) {
   const url = new URL(env('ADMIN_DATABASE_URL'));
   if (database) url.pathname = '/' + database;
-  return new Pool({ connectionString: url.toString(), max: 2 });
+  return quiet(new Pool({ connectionString: url.toString(), max: 2 }), 'admin');
 }
 
 let _sample;
 export function samplePool() {
-  if (!_sample) _sample = new Pool({ connectionString: env('SAMPLE_DATABASE_URL'), max: 3 });
+  if (!_sample) _sample = quiet(new Pool({ connectionString: env('SAMPLE_DATABASE_URL'), max: 3 }), 'sample');
   return _sample;
 }
 

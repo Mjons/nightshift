@@ -50,8 +50,11 @@ The real database needs a read-only role (SELECT only) and an `applicant` table,
 
 Phase 0 runs agents on the Claude plan login on this machine.
 
-- Keep `ANTHROPIC_API_KEY` unset. If it is set, runs bill that API key instead, and `npm start` prints a warning.
-- If `npm run doctor` reports an auth failure, sign in to Claude Code in VS Code, or run `claude` in a terminal and type `/login`.
+- `npm run doctor` checks the login with one tiny test call and tells you which credential answered.
+- If it reports an auth failure, sign in to Claude Code in VS Code, or run `claude` in a terminal and type `/login`.
+- Nightshift ignores `ANTHROPIC_API_KEY` and stops a run if Claude Code tries to use any API key. The doctor still wants the variable unset.
+- If your plan hits its usage limit, the queue stops and a card in Needs You says so. Press Retry after the limit resets. Nothing switches to an API key or paid extra usage by itself.
+- Agent SDK usage on a plan draws from a monthly Agent SDK credit, separate from your chat limits.
 
 ## Spend caps
 
@@ -60,6 +63,7 @@ Daily caps live in `config/nightshift.config.json`: a company cap, a cap per age
 ## Simulate mode
 
 Add `NIGHTSHIFT_SIMULATE=1` to `.env` to fake agent runs. For checking the UI only. Every simulated run is labelled SIMULATED and a banner stays on screen. Remove the line for real runs.
+
 
 ## Troubleshooting
 
@@ -70,11 +74,9 @@ Add `NIGHTSHIFT_SIMULATE=1` to `.env` to fake agent runs. For checking the UI on
 - **Start over from scratch** (deletes all Nightshift data): run `npm run db:stop`, delete the `.pgdata` folder and the `.env` file, then `npm start`.
 - **Database log:** `.pglog/postgres.log`.
 
-## Red lines
+## Rules
 
-- No agent accepts, rejects or contacts an applicant. A person decides.
-- Agents at the Shadow rung can only read and draft. No sending, no shell, no web fetches, no writes to any database.
-- Every action by a person or an agent is written to an append-only log. Nothing can edit or delete it.
+Standing rules (red lines, how agents work on this repo, sign-in and spend) live in `AGENTS.md` and nowhere else.
 
 ## Where things live
 
@@ -84,7 +86,9 @@ server/           Express API, flow, auth
 server/agents/    agent runner, permission gate, playbooks
 server/db/        connection pools, migrations, migrate.js
 client/           React app (built to client/dist)
-config/           nightshift.config.json (models, caps)
+config/           nightshift.config.json (models, caps, auth mode)
+AGENTS.md         standing rules (CLAUDE.md imports it)
+DECISIONS.md      choices made along the way
 sample/highsignal sample applicants and entry rules
 .pgdata/          Nightshift's own database (git-ignored)
 .env              passwords and URLs (git-ignored, never share)

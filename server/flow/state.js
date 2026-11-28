@@ -1,5 +1,6 @@
 // The stage is derived from the data every time, never stored, so it cannot drift from reality.
 import { query } from '../db/pool.js';
+import { config } from '../config.js';
 import { getCompany, getAgents, getOwner } from './company.js';
 import { companySpend } from './spend.js';
 import { chatPending } from './chat.js';
@@ -33,14 +34,16 @@ export function briefShape(b) {
 const agentShape = (a) => (a ? { id: a.id, name: a.name, status: a.status, model: a.model } : null);
 
 function authInfo(source) {
-  // A plan login reports 'oauth'. Anything else that names a source means a key is paying.
-  const keyInUse = (source && !['oauth', 'none'].includes(source)) || Boolean(process.env.ANTHROPIC_API_KEY);
-  return {
-    api_key_source: source || null,
-    warning: keyInUse
-      ? 'Claude is using an API key on this machine, so runs are billed to that key instead of your Claude plan.'
-      : null,
-  };
+  // A plan login reports 'oauth'. Anything else that names a source means a key paid for the last run.
+  const keyUsed = Boolean(source) && !['oauth', 'none'].includes(source);
+  const keyMode = config.auth?.mode === 'api_key';
+  let warning = null;
+  if (keyUsed || keyMode) {
+    warning = 'API key mode is on, so agent runs are billed to that key instead of your Claude plan.';
+  } else if (process.env.ANTHROPIC_API_KEY) {
+    warning = 'An ANTHROPIC_API_KEY is set on this machine. Nightshift ignores it and uses your Claude plan login.';
+  }
+  return { api_key_source: source || null, warning };
 }
 
 /** Full State for a signed-in owner, or the short form without a session. */

@@ -129,13 +129,23 @@ function checkApiKey() {
     line('OK', 'ANTHROPIC_API_KEY', 'not set. Agents use the Claude plan login.');
     return true;
   }
-  if (process.env.NIGHTSHIFT_ALLOW_API_KEY === '1') {
-    line('WARN', 'ANTHROPIC_API_KEY', 'is set and allowed (NIGHTSHIFT_ALLOW_API_KEY=1). Agent runs bill that API key, not your Claude plan.');
+  if (apiKeyMode()) {
+    line('WARN', 'ANTHROPIC_API_KEY', 'is set and API key mode is on in config (auth.mode). Agent runs bill that key, not your Claude plan.');
     return true;
   }
-  line('FAIL', 'ANTHROPIC_API_KEY', 'is set. Agent runs would bill that API key instead of your Claude plan login. '
-    + 'Remove it from your environment (and .env), or set NIGHTSHIFT_ALLOW_API_KEY=1 if you mean it.');
+  line('FAIL', 'ANTHROPIC_API_KEY', 'is set. Nightshift ignores it and only uses your Claude plan login, but Phase 0 expects it unset. '
+    + 'Remove it from your environment (and .env). To bill a key on purpose, set auth.mode to "api_key" in config/nightshift.config.json.');
   return false;
+}
+
+/** Only the owner turns API key mode on, in config/nightshift.config.json. */
+function apiKeyMode() {
+  try {
+    const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'config', 'nightshift.config.json'), 'utf8'));
+    return cfg.auth?.mode === 'api_key';
+  } catch {
+    return false;
+  }
 }
 
 function checkSimulate() {
@@ -153,9 +163,10 @@ async function checkClaudeLogin(keyOk) {
     return;
   }
   if (!keyOk) {
-    line('WARN', 'Claude login', 'not checked, because it would bill the API key above.');
+    line('WARN', 'Claude login', 'not checked until the API key above is removed.');
     return;
   }
+  const keyMode = apiKeyMode();
   // In simulate mode the app does not need the login yet, so a failure is a warning.
   const bad = process.env.NIGHTSHIFT_SIMULATE === '1' ? 'WARN' : 'FAIL';
 
@@ -172,12 +183,15 @@ async function checkClaudeLogin(keyOk) {
   for (const [k, v] of Object.entries(process.env)) {
     const K = k.toUpperCase();
     if (v === undefined || K.endsWith('DATABASE_URL') || K === 'SESSION_SECRET' || K.startsWith('PG')) continue;
+    // Plan login only, unless the owner switched API key mode on. Never test with a key by accident.
+    if (!keyMode && (K === 'ANTHROPIC_API_KEY' || K === 'ANTHROPIC_AUTH_TOKEN' || K.startsWith('CLAUDE_CODE_USE_'))) continue;
     env[k] = v;
   }
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'nightshift-doctor/0.0.1';
 
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), 60_000);
+  let keyRefused = false;
   let keySource = null;
   let assistantError = null;
   let result = null;
@@ -199,8 +213,16 @@ async function checkClaudeLogin(keyOk) {
       },
     });
     for await (const m of q) {
-      if (m.type === 'system' && m.subtype === 'init') keySource = m.apiKeySource ?? null;
-      else if (m.type === 'assistant' && m.error) assistantError = m.error;
+      if (m.type === 'system' && m.subtype === 'init') {
+        keySource = m.apiKeySource ?? null;
+        // Init comes before the first model request. If Claude Code found an API key anyway
+        // (for example a Console login), stop before anything is billed to it.
+        if (!keyMode && keySource && keySource !== 'oauth' && keySource !== 'none') {
+          keyRefused = true;
+          ac.abort();
+          break;
+        }
+      } else if (m.type === 'assistant' && m.error) assistantError = m.error;
       else if (m.type === 'result') result = m;
     }
   } catch (err) {
@@ -210,6 +232,12 @@ async function checkClaudeLogin(keyOk) {
   }
 
   const source = keySource ? ` Credential: ${keySource}.` : '';
+  if (keyRefused) {
+    line(bad, 'Claude login', `Claude Code on this machine is signed in with an API key (${keySource}), not a Claude plan. `
+      + 'The test call was stopped before it ran. Sign in with your Claude plan (run "claude", then /login), '
+      + 'or set auth.mode to "api_key" in config/nightshift.config.json if you want runs billed to the key.');
+    return;
+  }
   if (ac.signal.aborted && !result) {
     line(bad, 'Claude login', `no answer within 60 s.${source} Check your internet connection. ${SIGN_IN}`);
     return;
