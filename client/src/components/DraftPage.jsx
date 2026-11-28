@@ -146,7 +146,14 @@ function SmallItem({ item, onBack, onResolve }) {
   const [error, setError] = useState('');
   const open = item.state === 'open';
   const isCap = item.kind === 'spend_cap';
-  const message = item.body?.message || '';
+  // The cap of all companies together (CONTRACTS.md M.4) words itself; raising works the same.
+  const isTotal = isCap && item.body?.scope === 'total';
+  const totalCap = Number(item.body?.cap_usd);
+  const message = isTotal
+    ? Number.isFinite(totalCap)
+      ? `All your companies together reached $${totalCap.toFixed(2)} today.`
+      : "All your companies together reached today's cap."
+    : item.body?.message || '';
 
   async function act(action) {
     setBusy(true);

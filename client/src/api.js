@@ -1,10 +1,12 @@
 // One small wrapper around fetch for /api/*, plus the live change stream.
 
 export class ApiError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, fromServer = false) {
     super(message || 'Something went wrong.');
     this.status = status;
     this.code = code || 'error';
+    // True when the message is the server's own plain sentence, not a generic fallback.
+    this.fromServer = fromServer;
   }
 }
 
@@ -36,7 +38,8 @@ async function request(method, path, body) {
     }
   }
   if (!res.ok) {
-    throw new ApiError(res.status, data?.error, data?.message || `Request failed (${res.status}).`);
+    const own = typeof data?.message === 'string' && data.message.trim() !== '';
+    throw new ApiError(res.status, data?.error, own ? data.message : `Request failed (${res.status}).`, own);
   }
   return data ?? {};
 }
@@ -73,8 +76,16 @@ export const api = {
   keyring: () => request('GET', '/api/keyring'),
   revokeGrant: (id) => request('POST', `/api/keyring/${encodeURIComponent(id)}/revoke`),
 
-  // Company setup (CONTRACTS.md C.1): any of { description, red_lines, web_search, workspace_dir }
+  // Company setup (CONTRACTS.md C.1, M.2): any of { name, description, red_lines, web_search, workspace_dir }
   patchCompany: (fields) => request('PATCH', '/api/company', fields),
+
+  // Companies (CONTRACTS.md M.2)
+  companies: () => request('GET', '/api/companies'),
+  // company = the setup `company` object of C.1
+  createCompany: (company) => request('POST', '/api/companies', company),
+  switchCompany: (id) => request('POST', `/api/companies/${encodeURIComponent(id)}/switch`),
+  archiveCompany: (id) => request('POST', `/api/companies/${encodeURIComponent(id)}/archive`),
+  restoreCompany: (id) => request('POST', `/api/companies/${encodeURIComponent(id)}/restore`),
 
   // Claude connection (CONTRACTS.md K.1 to K.3)
   claudeCheck: (depth) => request('POST', '/api/claude/check', { depth }),

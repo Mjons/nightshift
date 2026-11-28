@@ -15,6 +15,7 @@ import Keyring from './components/Keyring.jsx';
 import LockedCard from './components/LockedCard.jsx';
 import DevClock from './components/DevClock.jsx';
 import { ClaudeChip, ClaudePanel } from './components/Claude.jsx';
+import ProfileMenu from './components/Profile.jsx';
 import { Moon, PersonDot } from './components/Node.jsx';
 import { setServerNow } from './time.js';
 import { reducedMotion } from './motion.js';
@@ -101,6 +102,27 @@ export default function App() {
   const openItemIdRef = useRef(null);
   openItemIdRef.current = openItemId;
   const draftedRef = useRef(null);
+  const prevModules = useRef(null);
+  // The company this tab is showing. When State names another one (a switch here or in another
+  // tab, or the current one got archived), everything local is reset (CONTRACTS.md M.7).
+  const companyIdRef = useRef(null);
+
+  // Forget everything that belongs to the company on screen: open item, drafts, drawers, panels.
+  const resetLocal = useCallback(() => {
+    setMessages([]);
+    setItems([]);
+    setOpenItemId(null);
+    openItemIdRef.current = null;
+    setOpenItem(null);
+    setViewBrief(null);
+    setDrawer(null);
+    setInboxDuringReview(false);
+    setHoldBrief(null);
+    setClaudeOpen(false);
+    setConnectInfo(null);
+    draftedRef.current = null;
+    prevModules.current = null;
+  }, []);
 
   // Refetch everything the current view needs. Calls that overlap are folded into one follow-up run.
   const inflight = useRef(null);
@@ -117,6 +139,11 @@ export default function App() {
           const s = await api.state();
           setServerNow(s.now);
           setOffline('');
+          const coId = s.company?.id ?? null;
+          if (coId != null) {
+            if (companyIdRef.current != null && companyIdRef.current !== coId) resetLocal();
+            companyIdRef.current = coId;
+          }
           if (GATE_STAGES.has(s.stage)) {
             setState(s);
             continue;
@@ -149,7 +176,7 @@ export default function App() {
     } finally {
       inflight.current = null;
     }
-  }, []);
+  }, [resetLocal]);
 
   useEffect(() => {
     refresh();
@@ -158,10 +185,26 @@ export default function App() {
   const stage = state?.stage;
   const authed = Boolean(stage) && !GATE_STAGES.has(stage);
 
-  // Live updates while signed in.
+  // Live updates while signed in. A stream belongs to the company its session had when it opened
+  // (CONTRACTS.md M.3), so it is reopened whenever the company changes.
+  const companyId = authed ? state?.company?.id ?? null : null;
   useEffect(() => {
     if (!authed) return undefined;
     return subscribe(() => refresh());
+  }, [authed, companyId, refresh]);
+
+  // Coming back to this tab: another tab may have switched company (M.7), so look again.
+  useEffect(() => {
+    if (!authed) return undefined;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', onVisible);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('focus', onVisible);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [authed, refresh]);
 
   // Slow polling in case the stream drops while something is running.
@@ -173,7 +216,6 @@ export default function App() {
   }, [live, offline, refresh]);
 
   // A module the owner just unlocked scrolls into view with a short glow, wherever its column put it.
-  const prevModules = useRef(null);
   useEffect(() => {
     const mods = state?.modules;
     if (!mods) return;
@@ -290,18 +332,18 @@ export default function App() {
     } catch {
       /* signing out locally is enough */
     }
-    setMessages([]);
-    setItems([]);
-    setOpenItemId(null);
-    setOpenItem(null);
-    setViewBrief(null);
-    setDrawer(null);
-    setClaudeOpen(false);
-    setConnectInfo(null);
+    resetLocal();
+    companyIdRef.current = null;
     sessionFlag(CLAUDE_AUTO_KEY, null);
-    draftedRef.current = null;
     refresh();
   }
+
+  // After a switch (or a new company, or archiving the current one) the session is on another
+  // company: start clean and fetch it all again. The stream reopens when State's company.id moves.
+  const afterSwitch = useCallback(async () => {
+    resetLocal();
+    await refresh();
+  }, [resetLocal, refresh]);
 
   if (!state) {
     return (
@@ -492,8 +534,18 @@ export default function App() {
               Activity
             </button>
           )}
-          <button type="button" className="btn-link mono" onClick={signOut}>Sign out</button>
         </>
+      }
+      profile={
+        <ProfileMenu
+          name={state.account?.name || state.me?.name || ''}
+          elsewhere={Number(state.companies?.needs_you_elsewhere) || 0}
+          currentId={state.company?.id ?? null}
+          onOpen={closeClaude}
+          onSwitched={afterSwitch}
+          onChanged={refresh}
+          onSignOut={signOut}
+        />
       }
     >
       <main className={`work ${leftZone ? 'has-left' : ''} ${rightZone ? 'has-right' : ''}`}>
@@ -526,7 +578,7 @@ export default function App() {
   );
 }
 
-function Shell({ state, offline, tools, children, onClockMoved, claude, claudePanel }) {
+function Shell({ state, offline, tools, children, onClockMoved, claude, claudePanel, profile }) {
   return (
     <div className="app">
       <header className="topbar">
@@ -549,8 +601,9 @@ function Shell({ state, offline, tools, children, onClockMoved, claude, claudePa
           )}
           {state.dev_clock && <DevClock onMoved={onClockMoved} />}
           {state.day != null && <span className="day-count mono">Day {state.day}</span>}
-          {state.spend && <SpendCounter spend={state.spend} />}
+          {state.spend && <SpendCounter spend={state.spend} companies={state.companies} />}
           {tools}
+          {profile}
         </div>
       </header>
       {state.auth?.warning && (
