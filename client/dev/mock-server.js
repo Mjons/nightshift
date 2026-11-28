@@ -1800,7 +1800,7 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/claude/connect' && m === 'POST') {
     db.claude.signedIn = db.claude.status.state !== 'blocked';
     log('claude.connect_opened', 'member', db.owner.name, { details: { opened: flags.win } });
-    return send(res, 200, { opened: flags.win, command: CLAUDE_EXE, steps: CLAUDE_STEPS });
+    return send(res, 200, { opened: flags.win, found: true, command: CLAUDE_EXE, steps: CLAUDE_STEPS });
   }
   if (p === '/api/claude/test-mode' && m === 'POST') {
     if (typeof body.on !== 'boolean') return err(res, 400, 'bad_value', 'Test mode is on or off.');

@@ -314,7 +314,7 @@ export function ClaudePanel({ claude, onClose, onChanged, connectInfo, setConnec
     connectInfo?.steps?.length > 0 ? (
       <ol className="cp-steps">
         {/* The panel words the first step itself (window opened / paste this line), except when Claude Code was not found. */}
-        {(connectInfo.opened || connectInfo.command ? connectInfo.steps.slice(1) : connectInfo.steps).map((step, i) => (
+        {(connectInfo.opened || connectInfo.found ? connectInfo.steps.slice(1) : connectInfo.steps).map((step, i) => (
           <li key={i}>{step}</li>
         ))}
       </ol>

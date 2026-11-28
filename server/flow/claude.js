@@ -364,5 +364,5 @@ export async function connectClaude({ companyId, memberId, platform = process.pl
     company_id: companyId, actor_type: 'member', actor_id: memberId,
     kind: 'claude.connect_opened', subject_type: 'company', subject_id: companyId, details: { opened },
   });
-  return { opened, command, steps };
+  return { opened, found: Boolean(binary), command, steps };
 }

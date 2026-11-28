@@ -99,21 +99,27 @@ async function readGate(companyId) {
 const RECHECK_MS = 15_000;
 const lastRecheck = new Map(); // companyId -> Date.now() of the last pre-run recheck
 const BLOCKING = new Set(['not_signed_in', 'blocked']);
-/** Tests: forget the recheck throttle. */
-export function resetRecheckThrottle() { lastRecheck.clear(); }
+/** Try again forgets the throttle, so a press right after signing in always re-checks. No id = all (tests). */
+export function resetRecheckThrottle(companyId) {
+  if (companyId) lastRecheck.delete(companyId);
+  else lastRecheck.clear();
+}
 
 async function connectionGate(company) {
   let gate = await readGate(company.id);
   if (gate.simulate || !BLOCKING.has(gate.state)) return gate;
   const last = lastRecheck.get(company.id) || 0;
   if (Date.now() - last < RECHECK_MS) return gate;
-  lastRecheck.set(company.id, Date.now());
   try {
     const { runCheck } = await import('./claude.js');
     await runCheck(company, { depth: 'light' });
+    lastRecheck.set(company.id, Date.now());
   } catch (err) {
-    // 409 busy: a check is already running; the stored status stands until it ends.
-    if (err?.status !== 409) console.error('[runs] pre-run check failed:', err?.message);
+    // 409 busy: a check is already running; the stored status stands until it ends, unthrottled.
+    if (err?.status !== 409) {
+      lastRecheck.set(company.id, Date.now());
+      console.error('[runs] pre-run check failed:', err?.message);
+    }
   }
   gate = await readGate(company.id);
   return gate;
@@ -138,7 +144,12 @@ async function noteRunOutcome(companyId, outcome) {
   if (!next) return;
   await query(
     `insert into claude_status (company_id, state, depth, message, checked_at) values ($1, $2, 'light', $3, $4)
-     on conflict (company_id) do update set state = excluded.state, message = excluded.message, checked_at = excluded.checked_at`,
+     on conflict (company_id) do update set state = excluded.state, message = excluded.message, checked_at = excluded.checked_at,
+       depth = excluded.depth,
+       -- A run does not say which account; keep the known one only while it is still connected.
+       email = case when excluded.state = 'connected' then claude_status.email end,
+       plan = case when excluded.state = 'connected' then claude_status.plan end,
+       source = case when excluded.state = 'connected' then claude_status.source end`,
     [companyId, next, message, now()]);
   await logEvent({ company_id: companyId, actor_type: 'system', kind: 'claude.checked', subject_type: 'company', subject_id: companyId,
     details: { state: next, depth: 'run', source: null } });

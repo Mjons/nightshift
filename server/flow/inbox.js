@@ -12,6 +12,7 @@ import { reopenFailedBrief } from './brief.js';
 import { getCompanyById } from './company.js';
 import { approveWaiting, declineWaiting, actionsForItem } from './actions.js';
 import { addLesson, bumpStreak, demote, editSummary } from './trust.js';
+import { resetRecheckThrottle } from './runs.js';
 
 export const ACTIONS = {
   draft_review: ['approve', 'approve_edited', 'send_back'],
@@ -129,6 +130,8 @@ async function resolveSpendCap(client, { companyId, memberId, action }) {
 
 async function resolveAgentError(client, { companyId, item, action }) {
   if (action === 'dismiss') return null;
+  // Try again after signing in: the next run re-checks the connection right away.
+  resetRecheckThrottle(companyId);
   if (item.body?.brief_id) return reopenFailedBrief(client, companyId, item.body.brief_id);
   if (item.task_id) {
     // A sign-in failure left its task queued; an ordinary failure left it failed. Both go back in line.

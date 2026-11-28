@@ -320,6 +320,11 @@ test('Try again works after signing in, without pressing Check; real runs update
   assert.equal((await ask()).error.code, 'auth');
   assert.equal((await ask()).error.code, 'auth');
   assert.equal(checkCalls, c2 + 1);
+  // Try again clears the wait: signing in, then pressing it at once, re-checks and runs.
+  nextCheck = checkWith(PLAN);
+  m.runs.resetRecheckThrottle(companyId);
+  assert.equal((await ask()).status, 'ok');
+  assert.equal(checkCalls, c2 + 2);
 
   // A run that cannot sign in marks the chip "not connected"; one that works marks it "connected".
   nextCheck = checkWith(PLAN);
@@ -330,7 +335,10 @@ test('Try again works after signing in, without pressing Check; real runs update
   } finally {
     m.runs.setRunner(fakeRunner);
   }
-  assert.equal((await state()).claude.state, 'not_signed_in');
+  const st = (await state()).claude;
+  assert.equal(st.state, 'not_signed_in');
+  assert.equal(st.email, null, 'no stale account on a not-connected row');
+  assert.equal(st.depth, 'light');
   await m.pool.query(`update claude_status set state = 'unknown' where company_id = $1`, [companyId]);
   assert.equal((await ask()).status, 'ok');
   assert.equal((await state()).claude.state, 'connected');
@@ -377,7 +385,8 @@ test('connect: the command and steps; Windows opens a console, elsewhere nothing
     // Not found on Windows: nothing launched, the plain command instead.
     launches.length = 0;
     const missing = await m.claude.connectClaude({ companyId, memberId: null, platform: 'win32', arch: 'arm64', root, pathEnv: '' });
-    assert.deepEqual([missing.opened, missing.command, launches.length], [false, 'claude', 0]);
+    assert.deepEqual([missing.opened, missing.found, missing.command, launches.length], [false, false, 'claude', 0]);
+    assert.match(missing.steps[0], /not found/);
     // A path cmd.exe would expand (%) is never handed to it.
     assert.equal(m.claude.windowsLaunchSpec('C:\\a%PATH%\\claude.exe'), null);
     // Linux and macOS: the command only.
