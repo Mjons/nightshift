@@ -102,3 +102,29 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **Round 2: PASS** through the real start script, from a clean copy.
 - **Limit:** there was no Claude login in the build workspace, so both rounds used simulated agent runs. The first live agent run happens on Laptop Beast. Also unverified there: `npm install`, the doctor's test call, and Windows 11 itself.
 - **Sending a draft back** records the note and resets the streak. It does not trigger a redraft in Phase 0.
+
+## Phase 1, 2026-11-28
+
+### 22. Picks for Phase 1
+- **Work that feeds the week:** the sample High Signal, plus two invented applicants a day from `sample/highsignal/applicants.pool.json` (16 people, so 8 days). Swapping to real data is still two lines in `.env`.
+- **Where the week runs:** Laptop Beast for now. It has to be awake for the offline afternoon.
+- **Lead model:** the lead moved from Fable 5.2 to Opus 5.5 at the start of Phase 1. Workers stay Opus 5.5 and the reviewer stays Sonnet 5.5, so the reviewer is still on a different model than every author.
+
+### 23. Co-pilot without handing agents a credential
+- **Handoff said:** Co-pilot = `default` permission mode, `canUseTool` posts each call to Needs You.
+- **Built instead:** every rung keeps `dontAsk` + allowlist + the `PreToolUse` hook. From Co-pilot up, an agent gets one extra tool that only *requests* an action (`request_mark_reviewed`). The server stores the request, waits for the owner when the rung says so, and performs it with the Keyring grant.
+- **Why:** an agent process never holds a credential or writes anything, at any rung. A paused SDK process would also have to stay alive for hours while the owner is away. The SDK's `defer` hook decision was not needed.
+
+### 24. The first outward action: mark an applicant reviewed
+- **What:** `update applicant set status = 'reviewed' where id = $1 and status = 'new'`, through a database role that can see `id` and `status` and change `status`, nothing else (`highsignal_status_writer`, created by `scripts/upgrade.js`).
+- **Why this one:** it is real, reversible by hand and touches no person. It is not accepting, rejecting or contacting anyone.
+
+### 25. Fake clock
+- **What:** `server/clock.js` is the only clock for days, offers, bosses and spend. `NIGHTSHIFT_DEV_CLOCK=1` turns on `POST /api/dev/clock` and a small DEV CLOCK control in the header. Off by default.
+- **Why:** the reviewer and tests run the seven-day path in minutes.
+
+### 26. Event timestamps come from the clock
+- **What:** `logEvent` stamps `ts` from `clock.now()` instead of the database default. With the dev clock off the two are the same.
+
+### 27. Upgrades on start
+- **What:** `npm start` now runs `scripts/upgrade.js` after migrating. It adds `KEYRING_KEY` and `SAMPLE_STATUS_URL` to an existing `.env` and creates the status-only role. Existing data is kept. The Phase 0 applicant brief becomes a standing brief.
