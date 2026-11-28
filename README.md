@@ -1,0 +1,99 @@
+# Nightshift
+
+A local dashboard where you hand work to AI agents and review what they draft.
+Phase 0: you, Chief, one brief, and one worker that drafts applicant review pages for High Signal.
+
+## The three commands
+
+```
+npm install
+npm run doctor
+npm start
+```
+
+Then open http://127.0.0.1:4747
+
+## What `npm start` does
+
+1. First run only: finds your PostgreSQL install, creates Nightshift's own database cluster in `.pgdata` (port 5433, or the next free port), creates the roles and databases, loads six sample applicants, and writes `.env` with fresh random passwords.
+2. Starts that database if it is not running.
+3. Applies any new database migrations.
+4. Builds the web client if it is missing or out of date.
+5. Starts the server on 127.0.0.1 only.
+
+Ctrl+C stops the server and the database cleanly.
+
+Nightshift never touches your system Postgres or its `postgres` password. It only borrows the programs.
+
+## First run walk-through
+
+1. Create the owner: your name and a password (8+ characters).
+2. Name Chief.
+3. Chief asks what you did yesterday that you shouldn't have. Answer in a sentence.
+4. Chief drafts a brief. Read the five fields, edit anything, then press **Confirm brief**.
+5. The worker reads each applicant. Drafts land in **Needs You**. Open one, read it, then approve, edit or send it back.
+
+Approving a page approves the draft, not the applicant. Nothing is sent to anyone.
+
+## Swap in the real High Signal data later
+
+Change two lines in `.env`:
+
+```
+SAMPLE_PROJECT_DIR=C:\path\to\the\real\highsignal\folder
+SAMPLE_DATABASE_URL=postgres://<readonly user>:<password>@<host>:<port>/<database>
+```
+
+The real database needs a read-only role (SELECT only) and an `applicant` table, or a view with the same columns as `sample/highsignal/schema.sql`. Restart with `npm start`.
+
+## Claude login
+
+Phase 0 runs agents on the Claude plan login on this machine.
+
+- Keep `ANTHROPIC_API_KEY` unset. If it is set, runs bill that API key instead, and `npm start` prints a warning.
+- If `npm run doctor` reports an auth failure, sign in to Claude Code in VS Code, or run `claude` in a terminal and type `/login`.
+
+## Spend caps
+
+Daily caps live in `config/nightshift.config.json`: a company cap, a cap per agent, and a max per run. When a cap is hit, work pauses and a card in Needs You lets you raise it for today.
+
+## Simulate mode
+
+Add `NIGHTSHIFT_SIMULATE=1` to `.env` to fake agent runs. For checking the UI only. Every simulated run is labelled SIMULATED and a banner stays on screen. Remove the line for real runs.
+
+## Troubleshooting
+
+- **Postgres programs not found.** Add `PG_BIN=C:\Program Files\PostgreSQL\17\bin` to `.env` (use your version number).
+- **Port busy.** Another program holds the database port. Change `PGPORT` and the port in the three URLs in `.env`, or stop that program. The web port is `PORT` (4747).
+- **"lock file already exists" or "nothing answers".** Postgres was cut off by a crash or power loss. If no `postgres.exe` is running, delete `.pgdata\postmaster.pid` and start again.
+- **Project inside OneDrive.** Sync can lock database files. Keep the project in a folder OneDrive does not sync.
+- **Start over from scratch** (deletes all Nightshift data): run `npm run db:stop`, delete the `.pgdata` folder and the `.env` file, then `npm start`.
+- **Database log:** `.pglog/postgres.log`.
+
+## Red lines
+
+- No agent accepts, rejects or contacts an applicant. A person decides.
+- Agents at the Shadow rung can only read and draft. No sending, no shell, no web fetches, no writes to any database.
+- Every action by a person or an agent is written to an append-only log. Nothing can edit or delete it.
+
+## Where things live
+
+```
+scripts/          start, setup, doctor, db-start, db-stop
+server/           Express API, flow, auth
+server/agents/    agent runner, permission gate, playbooks
+server/db/        connection pools, migrations, migrate.js
+client/           React app (built to client/dist)
+config/           nightshift.config.json (models, caps)
+sample/highsignal sample applicants and entry rules
+.pgdata/          Nightshift's own database (git-ignored)
+.env              passwords and URLs (git-ignored, never share)
+```
+
+## Tests
+
+```
+npm test
+```
+
+Tests need the database running (`npm run db:start`).
