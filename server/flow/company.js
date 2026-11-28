@@ -70,8 +70,10 @@ export async function postMessage(client, { companyId, authorType, authorId, kin
   const threadId = await getThreadId(companyId, client);
   if (!threadId) throw new Error('No thread for this company.');
   const { rows } = await runner(client)(
-    `insert into message (company_id, thread_id, author_type, author_id, kind, body, meta)
-     values ($1, $2, $3, $4, $5, $6, $7) returning *`,
+    // clock_timestamp(), not the column default now(): two messages posted in one transaction
+    // must keep the order they were written in.
+    `insert into message (company_id, thread_id, author_type, author_id, kind, body, meta, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) returning *`,
     [companyId, threadId, authorType, authorId, kind, body, JSON.stringify(meta)],
   );
   return rows[0];

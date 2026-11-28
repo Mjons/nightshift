@@ -106,6 +106,9 @@ export async function resolveSubject(client, { company, entry, match, now }) {
       [cid, agent_id, action]);
     if (!blocked.length) return null;
     const det = match.latest.details || {};
+    const { rows: [{ n: grants }] } = await client.query(
+      `select count(*)::int as n from access_grant where company_id = $1 and agent_id = $2 and action = $3`,
+      [cid, agent_id, action]);
     const tt = await taskTypeByKey(client, cid, det.type);
     const days = Number.isInteger(det.days) && det.days > 0 ? det.days : config.keyring?.default_days;
     const name = (await agentName(client, cid, agent_id)) || det.agent_name || null;
@@ -114,7 +117,9 @@ export async function resolveSubject(client, { company, entry, match, now }) {
         agent_id, task_type_id: tt?.id || null, type: det.type || null,
         action, action_label: det.action_label || action, scope_label: det.scope_label || '', days,
       },
-      subject_key: `keyring:${agent_id}:${action}`,
+      // One subject per grant generation: after a grant expires or is revoked, the next block
+      // is a new subject, so the owner can be asked again.
+      subject_key: `keyring:${agent_id}:${action}:${grants}`,
       vars: { ...base, agent: name, action_label: det.action_label || action, scope_label: det.scope_label, days },
     };
   }

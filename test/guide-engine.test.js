@@ -348,7 +348,7 @@ test('keyring offer comes only while the action is blocked', async () => {
   assert.equal(o.module, 'keyring');
   assert.equal(o.kind, 'access');
   assert.equal(o.say, 'Applicant Reader needs to mark applicants reviewed. Status only, 7 days.');
-  assert.equal(o.subject_key, `keyring:${c.reader.id}:mark_reviewed`);
+  assert.equal(o.subject_key, `keyring:${c.reader.id}:mark_reviewed:0`);
   assert.deepEqual(o.subject, {
     agent_id: c.reader.id, task_type_id: c.ttApp.id, type: 'applicant_review', action: 'mark_reviewed',
     action_label: 'mark applicants reviewed', scope_label: 'Status only', days: 7,

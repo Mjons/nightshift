@@ -80,6 +80,24 @@ export async function evaluate(company, opts = {}) {
     const now = clockNow();
     const today = dayKey(tz, now);
 
+    // A promotion offer goes stale when the rung moved since it was made (a demotion, or a
+    // promotion some other way). Withdraw it so it cannot block every later offer.
+    await client.query(
+      `update offer o set status = 'withdrawn'
+         from trust t
+        where o.company_id = $1 and o.status = 'open' and o.module = 'trust_ladder'
+          and t.agent_id = (o.subject->>'agent_id')::uuid
+          and t.task_type_id = (o.subject->>'task_type_id')::uuid
+          and t.rung <> o.subject->>'from'`, [company.id]);
+    // A Keyring offer goes stale once nothing is blocked on that access any more.
+    await client.query(
+      `update offer o set status = 'withdrawn'
+        where o.company_id = $1 and o.status = 'open' and o.module = 'keyring'
+          and not exists (select 1 from pending_action p
+                           where p.company_id = o.company_id and p.state = 'blocked'
+                             and p.agent_id = (o.subject->>'agent_id')::uuid
+                             and p.action = o.subject->>'action')`, [company.id]);
+
     const { rows: open } = await client.query(
       `select 1 from offer where company_id = $1 and status = 'open' limit 1`, [company.id]);
     if (open.length) return null;

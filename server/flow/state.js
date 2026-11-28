@@ -16,7 +16,8 @@ export async function computeStage(companyId, session) {
   const { chief } = await getAgents(companyId);
   if (!chief?.name) return { stage: 'name_chief', activeBrief: null };
   const { rows: [brief] } = await query(
-    `select * from brief where company_id = $1 and state = any($2) order by created_at desc limit 1`,
+    `select * from brief where company_id = $1 and state = any($2)
+      order by (state in ('drafting', 'draft')) desc, created_at desc limit 1`,
     [companyId, ACTIVE_STATES]);
   if (!brief) return { stage: 'ask', activeBrief: null };
   if (brief.state === 'drafting') return { stage: 'drafting', activeBrief: brief };
