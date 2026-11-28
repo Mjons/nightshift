@@ -3,7 +3,8 @@
   "note": "Thresholds and Chief's wording for the path. Tune here, not in code. Placeholders in say are filled by the guide engine.",
   "limits": {
     "offers_per_day": 1,
-    "snooze_days": 3
+    "snooze_days": 3,
+    "first_offer_day": 2
   },
   "unlocks": [
     {

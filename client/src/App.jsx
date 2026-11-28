@@ -324,7 +324,11 @@ export default function App() {
     panel = (
       <ItemDetail
         key={openItem.item.id}
-        item={openItem.item}
+        // The detail endpoint returns each attached action with where it stands now; prefer that
+        // over the snapshot stored in the item body when it was opened.
+        item={Array.isArray(openItem.actions) && openItem.actions.length
+          ? { ...openItem.item, body: { ...(openItem.item.body || {}), actions: openItem.actions } }
+          : openItem.item}
         task={openItem.task}
         onBack={() => {
           setOpenItemId(null);

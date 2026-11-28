@@ -5,7 +5,7 @@
 // from clock.now() so a fake clock can walk a week in a test.
 import { tx, query } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
-import { now as clockNow, dayKey } from '../clock.js';
+import { now as clockNow, daysBetween, dayKey } from '../clock.js';
 import { getCompanyById } from '../flow/company.js';
 import { badRequest, conflict, notFound } from '../routes/http.js';
 import { EFFECTS } from './effects.js';
@@ -101,6 +101,18 @@ export async function evaluate(company, opts = {}) {
     const { rows: open } = await client.query(
       `select 1 from offer where company_id = $1 and status = 'open' limit 1`, [company.id]);
     if (open.length) return null;
+
+    // Day 1 is the Phase 0 sitting: it already unlocked briefs and Needs You, so Chief waits.
+    const firstDay = Number(fw.limits?.first_offer_day ?? 1);
+    if (firstDay > 1) {
+      const { rows: [start] } = await client.query(
+        `select coalesce(
+           (select min(ts) from event where company_id = $1 and kind = 'owner.created'),
+           (select min(created_at) from member where company_id = $1 and role = 'owner')) as ts`,
+        [company.id]);
+      const dayNo = start?.ts ? daysBetween(dayKey(tz, new Date(start.ts)), today) + 1 : 1;
+      if (dayNo < firstDay) return null;
+    }
 
     const { rows: [made] } = await client.query(
       `select count(*)::int as n from event

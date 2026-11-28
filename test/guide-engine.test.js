@@ -75,7 +75,7 @@ function alignNoon() {
   m.clock.advance(add);
 }
 
-async function makeCompany() {
+async function makeCompany({ startedDaysAgo = 2 } = {}) {
   const slug = 'test-' + crypto.randomBytes(4).toString('hex');
   const one = async (sql, params) => (await q(sql, params)).rows[0];
   const company = await one(
@@ -95,7 +95,7 @@ async function makeCompany() {
   const brief = await one(
     `insert into brief (company_id, task_type_id, state, worker_agent_id) values ($1, $2, 'confirmed', $3) returning *`,
     [cid, ttApp.id, reader.id]);
-  await m.log.logEvent({ company_id: cid, actor_type: 'member', actor_id: owner.id, kind: 'owner.created' });
+  await m.log.logEvent({ company_id: cid, actor_type: 'member', actor_id: owner.id, kind: 'owner.created', ts: new Date(m.clock.now().getTime() - startedDaysAgo * 86_400_000) });
   return { company, cid, owner, chief, reader, drafter, ttApp, ttGen, thread, brief };
 }
 
@@ -173,7 +173,7 @@ test('a roster offer: placeholders, message, event, module offered; one offer at
   assert.equal(st.score, null);
   assert.equal(st.boss, null);
   assert.equal(st.boss_available, false);
-  assert.equal(st.day, 1);
+  assert.equal(st.day, 3, 'makeCompany starts the owner two days back');
 });
 
 test('requires_tweak, accept runs the effect, one offer a day, trust ladder rungs', async () => {
@@ -610,4 +610,15 @@ test('routes: offer answer, score lock, boss, state, and the dev clock only when
     server.closeAllConnections();
     await new Promise((r) => server.close(r));
   }
+});
+
+
+test('no offers on day 1, the Phase 0 sitting', async () => {
+  const c = await makeCompany({ startedDaysAgo: 0 });
+  await handOff(c, 6);
+  assert.equal(await m.engine.evaluate(c.company), null);
+  m.clock.advance(86_400_000);
+  const o = await m.engine.evaluate(c.company);
+  assert.ok(o, 'day 2 gets its first offer');
+  m.clock.setOffset(0);
 });
