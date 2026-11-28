@@ -182,6 +182,13 @@ export async function claudeState(company) {
   let state = row?.state || 'unknown';
   if (checkRunning(company.id)) state = 'checking';
   if (testMode) state = 'test_mode';
+  // The panel shows what the last full check cost; it is on that check's event.
+  let cost_usd = null;
+  if (row?.depth === 'full') {
+    const { rows: [e] } = await query(
+      `select cost_usd from event where company_id = $1 and kind = 'claude.checked' order by id desc limit 1`, [company.id]);
+    if (e && e.cost_usd != null) cost_usd = Number(e.cost_usd);
+  }
   return {
     state,
     email: row?.email ?? null,
@@ -190,6 +197,7 @@ export async function claudeState(company) {
     checked_at: row?.checked_at ?? null,
     message: row?.message ?? null,
     depth: row?.depth ?? null,
+    cost_usd,
     test_mode: testMode,
     test_mode_locked: testModeLocked(),
   };

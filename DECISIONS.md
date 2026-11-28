@@ -177,3 +177,16 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - A Chief job with no template is read as High Signal so older callers behave as before. The server always sends `template`, `company_description` and `web_search`.
 - High Signal setup keeps the sample's red lines and adds the owner's. A blank company with an empty list gets the defaults. Editing the list down to nothing is refused.
 - In a blank company, applicant review is not offered to Chief as a task type; a stray applicant task fails with a plain message. A retired agent is refused before any run is logged.
+
+## Phase 1.2: Claude connection in the app (2026-11-28)
+
+### 37. The connection is visible and checkable
+- A header chip shows Claude's state (connected, not connected, test mode, blocked). The Claude panel checks the connection, opens Claude Code's sign-in window on Windows (or shows the command to run), and switches test mode.
+- **Light check** (on start and after "Check again"): asks Claude Code which account it is signed in to, without a model request, so it costs nothing. Claude Code sends no init message before a prompt, so the account info is read directly.
+- **Full check** (the "Check connection" button and `npm run doctor`): one tiny Haiku call, counted toward the spend cap. Skipped when the account already shows a key or no sign-in.
+- Agents do not start while Claude is "not connected" or "blocked" and test mode is off; the queue stops and asks, as before. An unclear answer is "unknown" and does not block.
+- Test mode is a switch in the app, unless `NIGHTSHIFT_SIMULATE=1` is in `.env`, which locks it on.
+- Nightshift never sees the password or the sign-in token.
+
+### 38. Security fix found during this work
+- Agent processes and Claude Code were receiving `KEYRING_KEY` and `SAMPLE_STATUS_URL` in their environment. Both are now removed, along with the database URLs and session secret.
