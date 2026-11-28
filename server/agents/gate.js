@@ -10,8 +10,12 @@
 //   'MCP__highsignal__get_applicant' are not the tools we approved, so they are denied.
 //   Red-line matching is the opposite: loose, case-insensitive and separator-blind, because
 //   there a false positive costs nothing and a false negative breaks the red line.
+// - Action tools (Phase 1, copilot and up) only ASK for an outward action; the server performs
+//   it later with a Keyring grant. They are opened by exact name only, only where the rungs table
+//   allows them for the policy's purpose and rung, and only for the run's own applicant. The red
+//   word lists are never loosened for them. Any other name on our highsignal server stays a red line.
 import path from 'node:path';
-import { DB_READ_TOOLS } from './rungs.js';
+import { DB_READ_TOOLS, ACTION_TOOLS, actionAllowed } from './rungs.js';
 
 const MAX_SUMMARY = 200;
 
@@ -62,8 +66,29 @@ function containsAny(forms, words) {
   return words.find((w) => forms.some((f) => f.includes(w)));
 }
 
-/** Step 1. Returns a deny decision for a red-line tool, or null. */
-function redLine(name) {
+/**
+ * True only for an action tool, by its exact name, that this policy was built to allow: it is on
+ * the policy's allowlist AND its action list, AND the rungs table allows it for this purpose at
+ * this rung. All three, so a hand-made or tampered policy cannot turn an action on. Anything
+ * else on our server that is not a read-only tool stays a red line.
+ */
+function exactActionAllowed(name, policy) {
+  if (!Object.prototype.hasOwnProperty.call(ACTION_TOOLS, name)) return false;
+  if (!isPlainObject(policy)) return false;
+  const allowed = Array.isArray(policy.allowed_tools) && policy.allowed_tools.includes(name);
+  const listed = Array.isArray(policy.action_tools) && policy.action_tools.includes(name);
+  return allowed && listed && actionAllowed(name, policy.purpose, policy.rung);
+}
+
+/**
+ * Step 1. Returns a deny decision for a red-line tool, or null.
+ *
+ * The word lists are never loosened for action tools. mcp__highsignal__request_mark_reviewed
+ * passes them because none of its words ("request", "mark", "reviewed") is a red word, which a
+ * test pins down. The only special case is the highsignal server prefix rule below, and it opens
+ * only for the exact action names, only where the policy allows them.
+ */
+function redLine(name, policy) {
   const forms = nameForms(name);
   const shell = containsAny(forms, RED_SHELL);
   if (shell) return deny(`Red line: ${name} can run commands. Agents never run commands.`, true);
@@ -73,13 +98,16 @@ function redLine(name) {
   if (contact) {
     return deny(`Red line: ${name} could contact someone or decide on an applicant. A person does that.`, true);
   }
-  // Any tool on our database server that is not one of the exact read-only names, and any
-  // database-looking tool from anywhere else.
-  if (forms[0].startsWith(DB_SERVER_PREFIX) && !EXACT_DB_READ.has(name)) {
-    return deny(`Red line: ${name} is not one of the read-only database tools.`, true);
+  // Any tool on our database server that is not one of the exact read-only names (or an exact
+  // action name allowed at this rung), and any database-looking tool from anywhere else.
+  const okAction = exactActionAllowed(name, policy);
+  if (forms[0].startsWith(DB_SERVER_PREFIX) && !EXACT_DB_READ.has(name) && !okAction) {
+    return deny(Object.prototype.hasOwnProperty.call(ACTION_TOOLS, name)
+      ? `Red line: ${name} asks for an outward action, which this agent may not ask for at this rung.`
+      : `Red line: ${name} is not one of the read-only database tools.`, true);
   }
   const db = containsAny(forms, RED_DB);
-  if (db && !EXACT_DB_READ.has(name)) {
+  if (db && !EXACT_DB_READ.has(name) && !okAction) {
     return deny(`Red line: ${name} looks like a database tool that is not on the read-only list.`, true);
   }
   return null;
@@ -218,7 +246,7 @@ export function decide({ tool_name, tool_input, policy } = {}) {
   const name = tool_name;
 
   // 1. Red lines first.
-  const red = redLine(name);
+  const red = redLine(name, policy);
   if (red) return red;
 
   // 2. Allowlist, exact names only.
@@ -243,7 +271,19 @@ export function decide({ tool_name, tool_input, policy } = {}) {
     return allow('Web search within the limit for this run.');
   }
 
-  // 5. Everything else that made it this far is on the allowlist.
+  // 5. Action requests: only for the applicant this run was given. The tool itself checks this
+  // again and only records a request; nothing outward happens inside the agent.
+  if (Object.prototype.hasOwnProperty.call(ACTION_TOOLS, name)) {
+    if (!isPlainObject(tool_input) || typeof tool_input.applicant_id !== 'string' || !tool_input.applicant_id) {
+      return deny(`${name} needs the applicant id.`);
+    }
+    if (typeof policy.applicant_id !== 'string' || tool_input.applicant_id !== policy.applicant_id) {
+      return deny('An agent may only ask this for the applicant it was given.');
+    }
+    return allow('Request recorded for a person or the rules to decide. Nothing is done by the agent.');
+  }
+
+  // 6. Everything else that made it this far is on the allowlist.
   return allow();
 }
 
@@ -287,6 +327,9 @@ export function summarizeInput(tool_name, tool_input) {
       case 'mcp__highsignal__list_applicants':
         s = str(i.status, 40) ? `status ${str(i.status, 40)}` : 'all applicants';
         break;
+      case 'mcp__highsignal__request_mark_reviewed':
+        s = str(i.applicant_id, 60) ? `mark reviewed: ${str(i.applicant_id, 60)}` : '(no id)';
+        break;
       case 'StructuredOutput':
         s = 'final answer';
         break;
@@ -303,4 +346,4 @@ export function summarizeInput(tool_name, tool_input) {
 }
 
 // Exposed for tests only.
-export const _internal = { redLine, within, checkGlobPattern, RED_CONTACT, RED_SHELL, RED_FETCH, RED_DB };
+export const _internal = { redLine, exactActionAllowed, within, checkGlobPattern, RED_CONTACT, RED_SHELL, RED_FETCH, RED_DB };

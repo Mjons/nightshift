@@ -1,6 +1,7 @@
-// The two read-only database tools an agent gets at Shadow. They run inside the worker process
-// on samplePool(), which logs in as highsignal_readonly (SELECT only). There is no free-form SQL:
-// every query below is fixed text with bound parameters.
+// The two read-only database tools an applicant reviewer gets at every worker rung. They run
+// inside the worker process on samplePool(), which logs in as highsignal_readonly (SELECT only).
+// There is no free-form SQL: every query below is fixed text with bound parameters.
+// The server also carries the action tool at copilot and up (see buildHighsignalServer).
 import { z } from 'zod';
 import { samplePool, closePools } from '../db/pool.js';
 
@@ -90,9 +91,24 @@ export async function get_applicant(args = {}) {
 /**
  * Build the in-process MCP server for the SDK. The SDK module is passed in (not imported here)
  * so simulate mode and tests never load it.
+ *
+ * `requestMarkReviewed` is the action handler from actions.js. The worker passes it only at
+ * copilot and above for applicant_review; at Shadow the tool does not exist on the server at all.
+ * The handler only records a request. It does not touch this or any other database.
  */
-export function buildHighsignalServer(sdk) {
+export function buildHighsignalServer(sdk, { requestMarkReviewed = null } = {}) {
   const { createSdkMcpServer, tool } = sdk;
+  const actionTools = typeof requestMarkReviewed === 'function'
+    ? [tool(
+      'request_mark_reviewed',
+      'Ask for the applicant you were given to be marked reviewed in the High Signal database. '
+        + 'This only records a request; a person or the owner\'s rules decide. It never accepts, rejects or contacts anyone. '
+        + 'Use it once, only after your page is finished, and only with the applicant id you were given.',
+      { applicant_id: z.string().min(1).max(100) },
+      async (args) => requestMarkReviewed(args),
+      { annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+    )]
+    : [];
   return createSdkMcpServer({
     name: 'highsignal',
     version: '0.0.1',
@@ -111,6 +127,7 @@ export function buildHighsignalServer(sdk) {
         async (args) => get_applicant(args),
         { annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
       ),
+      ...actionTools,
     ],
   });
 }

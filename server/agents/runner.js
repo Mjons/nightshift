@@ -9,6 +9,8 @@ import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { filterActions } from './actions.js';
+import { effectiveRung, ACTIONS } from './rungs.js';
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.js');
 const DEFAULT_TIMEOUT_MS = 240_000;
@@ -37,7 +39,11 @@ export function childEnv(source = process.env) {
   return out;
 }
 
-const ERROR_CODES = new Set(['auth', 'budget', 'max_turns', 'invalid_output', 'timeout', 'crashed', 'rate_limit', 'sdk']);
+// Every code in CONTRACTS 5.4. api_key_refused and plan_limit must pass through as they are:
+// the queue stops and asks on them instead of failing the task.
+const ERROR_CODES = new Set([
+  'auth', 'api_key_refused', 'plan_limit', 'rate_limit', 'budget', 'max_turns', 'invalid_output', 'timeout', 'crashed', 'sdk',
+]);
 
 function num(v) {
   return typeof v === 'number' && Number.isFinite(v) ? v : 0;
@@ -65,8 +71,20 @@ export function normalizeToolEvent(e = {}) {
   };
 }
 
+/**
+ * The action requests a result may carry: checked again here against the job (its own
+ * applicant, a rung and purpose that allow the action, once each), and only on a good result.
+ */
+export function actionsFor(list, job, ok) {
+  if (!ok || !job) return [];
+  const rung = effectiveRung(job);
+  return filterActions(list, job, {
+    rungAllows: (a) => !!ACTIONS[a] && ACTIONS[a].rungs.includes(rung) && ACTIONS[a].purposes.includes(job.purpose),
+  });
+}
+
 /** Coerce whatever came back into the exact RunResult shape, every field present. */
-export function normalizeResult(raw, { run_id, simulated, seenTools = [] } = {}) {
+export function normalizeResult(raw, { run_id, simulated, seenTools = [], job = null } = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const u = r.usage && typeof r.usage === 'object' ? r.usage : {};
   let error = null;
@@ -96,6 +114,7 @@ export function normalizeResult(raw, { run_id, simulated, seenTools = [] } = {})
       duration_ms: num(u.duration_ms),
     },
     tool_calls: tools.map(normalizeToolEvent),
+    actions: actionsFor(r.actions, job, ok),
     api_key_source: typeof r.api_key_source === 'string' ? r.api_key_source : null,
   };
 }
@@ -131,7 +150,7 @@ export async function runJob(job, { onEvent } = {}) {
 
     const fail = (code, message) => normalizeResult(
       { ok: false, error: { code, message }, simulated, usage: { duration_ms: Date.now() - started } },
-      { run_id, simulated, seenTools },
+      { run_id, simulated, seenTools, job: j },
     );
 
     const stopChild = () => {
@@ -182,10 +201,15 @@ export async function runJob(job, { onEvent } = {}) {
         const evt = normalizeToolEvent(msg);
         seenTools.push(evt);
         if (!done) emit({ type: 'tool', ...evt });
+      } else if (msg.type === 'action') {
+        // Live notice that the agent asked for something. Only a request: the RunResult's
+        // `actions` is what the server acts on, and only for a good result.
+        const [a] = actionsFor([{ action: msg.action, params: msg.params }], j, true);
+        if (a && !done) emit({ type: 'action', action: a.action, params: a.params });
       } else if (msg.type === 'env_probe' && process.env.NIGHTSHIFT_TEST_ENV_PROBE === '1') {
         emit({ type: 'env_probe', present: msg.present });
       } else if (msg.type === 'result') {
-        finish(normalizeResult(msg.result, { run_id, simulated, seenTools }));
+        finish(normalizeResult(msg.result, { run_id, simulated, seenTools, job: j }));
       }
     });
 

@@ -48,6 +48,8 @@ function assertShape(r) {
   assert.equal(typeof r.simulated, 'boolean');
   assert.equal(typeof r.text, 'string');
   assert.ok(Array.isArray(r.tool_calls));
+  assert.ok(Array.isArray(r.actions), 'actions is always a list');
+  if (!r.ok) assert.deepEqual(r.actions, []);
   for (const k of USAGE_KEYS) assert.ok(k in r.usage, `usage.${k}`);
   for (const k of USAGE_KEYS.slice(1)) assert.equal(typeof r.usage[k], 'number', `usage.${k}`);
   assert.ok('api_key_source' in r);
@@ -363,6 +365,10 @@ test('normalizeResult always gives the full shape', () => {
     assert.ok(!r.error.message.includes('u:p@'));
   }
   assert.equal(normalizeResult({ ok: true, structured: { reply: 'x' } }, { run_id: 'r' }).ok, true);
+  // The two stop-and-ask codes pass through the runner as they are.
+  for (const code of ['api_key_refused', 'plan_limit']) {
+    assert.equal(normalizeResult({ ok: false, error: { code, message: 'm' } }, { run_id: 'r' }).error.code, code);
+  }
 });
 
 // ---------- Pure: validation ----------
@@ -400,9 +406,13 @@ test('BriefDraft and ChatReply validation', () => {
   assert.equal(validate('chief_brief', { ...b, matched_answer: 'yes' }).ok, false);
   assert.equal(validate('chief_brief', { ...b, goal: '  ' }).ok, false);
   assert.equal(validate('chief_brief', { ...b, extra: 1 }).ok, false);
-  assert.equal(validate('chief_chat', { reply: 'hi' }).ok, true);
-  assert.equal(validate('chief_chat', { reply: '' }).ok, false);
-  assert.equal(validate('chief_chat', { reply: 'hi', tool: 'x' }).ok, false);
+  assert.deepEqual(validate('chief_chat', { reply: 'hi', unlock_request: null }).value, { reply: 'hi', unlock_request: null });
+  assert.deepEqual(validate('chief_chat', { reply: 'hi', unlock_request: 'none' }).value, { reply: 'hi', unlock_request: null });
+  assert.equal(validate('chief_chat', { reply: 'hi', unlock_request: 'keyring' }).value.unlock_request, 'keyring');
+  assert.equal(validate('chief_chat', { reply: 'hi' }).ok, false, 'unlock_request is required');
+  assert.equal(validate('chief_chat', { reply: '', unlock_request: null }).ok, false);
+  assert.equal(validate('chief_chat', { reply: 'hi', unlock_request: 'admin' }).ok, false);
+  assert.equal(validate('chief_chat', { reply: 'hi', unlock_request: null, tool: 'x' }).ok, false);
   assert.equal(validate('nope', {}).ok, false);
 });
 
