@@ -1,0 +1,16 @@
+{
+  "id": "founder",
+  "note": "Phase 0 ships this file but not the guide engine. Thresholds live here so they can be tuned without code.",
+  "limits": { "offers_per_day": 1, "snooze_days": 3 },
+  "unlocks": [
+    { "module": "load_map",
+      "when": { "event": "brief.completed", "count": 1, "next_day": true },
+      "say": "I mapped everything that's still on you." },
+    { "module": "roster",
+      "when": { "event": "task.handed_off", "same": "type", "count": 5 },
+      "say": "That's {count} {type} tasks. Want a specialist?" },
+    { "module": "trust_ladder",
+      "when": { "event": "result.approved_untouched", "same": "agent+type", "streak": 5 },
+      "say": "{agent} is {streak} for {streak}. Promote to Solo?" }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "company_slug": "high-signal",
+  "spend": {
+    "company_daily_cap_usd": 10,
+    "raise_step_usd": 5,
+    "per_run_max_usd": 1.5
+  },
+  "agents": {
+    "chief": { "model": "claude-opus-5-5", "daily_cap_usd": 5 },
+    "applicant-review": { "model": "claude-sonnet-5-5", "daily_cap_usd": 5 }
+  },
+  "applicant_review": {
+    "max_applicants_per_brief": 10,
+    "max_turns": 14,
+    "web_search": true,
+    "max_web_searches": 2
+  },
+  "session_days": 14
+}
