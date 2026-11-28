@@ -97,4 +97,8 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 
 ### 21. Review before showing
 - **Rule (AGENTS.md):** a reviewer on a different model than the author runs the app and walks the "done when" test.
-- **Phase 0:** authors were Opus 5.5 workers and the Fable 5.2 lead. The reviewer was Sonnet 5.5. There was no Claude login in the build workspace, so the reviewer walked the test with simulated agent runs. The first live agent run happens on Laptop Beast.
+- **Phase 0:** authors were Opus 5.5 workers and the Fable 5.2 lead. The reviewer was Sonnet 5.5, in its own worktree on branch `review/phase0`.
+- **Round 1: FAIL.** `npm start` printed a URL and exited without listening (the start script imported the server but never started it). Fixed, along with the Confirm brief button sitting below the fold, a red "not shown" badge that read like a verdict, and send-back copy that promised a redraft.
+- **Round 2: PASS** through the real start script, from a clean copy.
+- **Limit:** there was no Claude login in the build workspace, so both rounds used simulated agent runs. The first live agent run happens on Laptop Beast. Also unverified there: `npm install`, the doctor's test call, and Windows 11 itself.
+- **Sending a draft back** records the note and resets the streak. It does not trigger a redraft in Phase 0.
