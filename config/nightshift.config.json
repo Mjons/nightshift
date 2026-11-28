@@ -7,7 +7,8 @@
   "spend": {
     "company_daily_cap_usd": 10,
     "raise_step_usd": 5,
-    "per_run_max_usd": 1.5
+    "per_run_max_usd": 1.5,
+    "total_daily_cap_usd": 10
   },
   "agents": {
     "chief": {
@@ -80,5 +81,8 @@
       "label": "High Signal sample (invented applicants)",
       "day_one_task": "applicant_review"
     }
+  },
+  "companies": {
+    "max_active": 12
   }
 }

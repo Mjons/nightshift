@@ -581,3 +581,66 @@ Why: the Claude login lives in Claude Code on the laptop and was invisible in th
 | --- | --- | --- |
 | Server | `k/server` | `server/*` (not migrations, clock, log), `scripts/doctor.js` if it can share the check, new `test/claude*.test.js`, existing tests only to add `simulate` where a fixture needs it |
 | Client | `k/client` | `client/*` |
+
+---
+
+# Companies contracts (Phase 1.3)
+
+Why: the owner runs several projects (a kids' basketball club, High Signal, ...) and wants to switch between them, and make new ones, from the profile picture menu.
+
+## M.0 In place (lead)
+- Migration `006_companies.sql`: table `owner_account` (one row: `name`, `password_hash`, `last_company_id`), `member.account_id`, `session.account_id`, `company.archived_at`. An existing owner becomes the account; their sessions get `account_id`.
+- Config: `spend.total_daily_cap_usd` (10), `companies.max_active` (12).
+
+## M.1 One login, a current company
+- The owner signs in once. The **session** holds `account_id` plus the **current** `company_id` and that company's owner `member_id`. Every existing route keeps reading `req.session.company_id` / `member_id`, unchanged.
+- `getCompany()` with no argument (the config slug) is no longer the way to find "the" company. Replace every use: state and routes use the session's company; with no session, State uses `last_company_id` (else the seeded company) only to decide the stage and show nothing private.
+- `POST /api/setup` (first run, no `owner_account` yet): as today on the seeded company row, plus creates the `owner_account` (name, hash, `last_company_id`) and sets `member.account_id`, `session.account_id`. 409 `already_set_up` once an account exists.
+- `POST /api/login`: verifies against `owner_account.password_hash`; opens a session on `last_company_id` if it is active, else the oldest active company. Same limiter and events (logged on that company).
+- Stage `setup` = no `owner_account`. Stage `login` = account exists, no session.
+- A session whose company is archived (another tab archived it) moves to another active company on the next State call.
+
+## M.2 Companies API (owner session, CSRF on writes)
+- `GET /api/companies` -> `{ companies: [{ id, name, description, template, archived (bool), current (bool), needs_you (open Needs You count), created_at }] }`, active first by `created_at`, then archived.
+- `POST /api/companies` body = the setup `company` object of C.1 (`name` required, `template`, `description`, `workspace_dir`, `red_lines`, `web_search`). Creates a full company in one transaction, exactly as a fresh install has it after setup for that template:
+  - `company` row: unique slug from the name (`hoops-club`, `hoops-club-2`), `framework 'founder'`, `timezone` copied from the current company, `spend_caps {daily_cap_usd: config}`, `setup_done true`, red lines/description/folder/web search as C.1.
+  - `task_type`s, the Chief (unnamed), the Drafter, the Applicant Reader (retired for `blank`), `trust` rows at `shadow`, `module_state` rows as migrations 002 and 003 give a fresh install, the thread, an owner `member` (name = account name, `password_hash` null, `account_id`), `claude_status` copied from the current company. Day one starts at creation time (owner `created_at`), same rules as a fresh install (first offer day 2, etc.).
+  - `highsignal` template: 409 `highsignal_exists` if any company (archived included) already uses it, because they would share the one sample database.
+  - 409 `too_many` past `companies.max_active` active companies.
+  - Logs `company.created { template }` and `owner.created`, `company.set_up` in the new company, then **switches** to it (as M.2 switch) and returns `{ company: companyShape, companies }`.
+- `POST /api/companies/:id/switch` -> moves the session to that company (its owner member for this account), sets `last_company_id`, logs `session.switched { from }` in the target company. 404 unknown or not this account's, 409 `archived`. Returns `{ ok: true }`.
+- `POST /api/companies/:id/archive`: sets `archived_at`, logs `company.archived` in it. 409 `last_company` if it is the only active one. If it is the current company, the session switches to the oldest other active one. Archiving stops nothing mid-run but no new work starts.
+- `POST /api/companies/:id/restore`: clears `archived_at`, logs `company.restored`. Subject to `max_active` and the High Signal rule only as far as the row already exists (restoring the High Signal company is fine).
+- `PATCH /api/company` (current company) now also accepts `name` (1 to 60). Logs `company.updated { fields }`.
+
+## M.3 Archived companies do nothing
+- The ticker, the queue, the sample feed, standing polls, grant expiry and `runAgent` skip or refuse archived companies (`runAgent` returns failed `archived`, no process).
+- SSE: a stream is for the company its session had when it opened. After a switch the client reopens it. Events of other companies never reach it (as today).
+
+## M.4 Spend: per company and in total
+- Per company: unchanged (`company_daily_cap_usd`, raises as today).
+- Total: the sum of every company's spend today (each company's own local day) must stay under `spend.total_daily_cap_usd` plus raises of the total. `checkSpend` blocks when either is hit. A total hit opens the same spend-cap Needs You item in the company that hit it, with `body.scope = 'total'` and a plain message ("All your companies together reached $10 today."); raising it raises the total (logged `spend.cap_raised { scope: 'total', amount_usd }`). State `spend` gains `total_today_usd`, `total_cap_usd`.
+
+## M.5 Claude connection is per computer
+- A check, or a run outcome (K review fixes), writes the same `claude_status` to **every** active company. The start-up check runs once, not once per company. Test mode stays per company.
+
+## M.6 State
+- State gains `account: { name }` and `companies: { count, needs_you_elsewhere }` (open Needs You in active companies other than the current), so the avatar can show a dot without a second request. `company` gains `id`.
+
+## M.7 Client: the profile picture menu
+- Top right, last in the header: a round avatar with the owner's initial (from `state.account.name`). A small dot on it when `needs_you_elsewhere > 0`.
+- Click (or Enter) opens a menu (keyboard and screen-reader friendly, closes on Escape and click outside):
+  - Owner name.
+  - **Companies**: each active company (from `GET /api/companies`, fetched when the menu opens), current one checked, others with their Needs You count. Click one to switch (POST switch, then refetch everything: State, messages, inbox, reopen SSE, close open drawers/panels).
+  - **New company** -> a modal with the company part of the setup form (reuse it from `Setup.jsx`: name, what it does, template, folder, red lines with the kids' lines button, web search). High Signal option disabled with a note when one exists. On success the app is in the new company.
+  - **Manage companies** -> a modal listing all companies: rename (current company only, or "Switch to edit" for others), archive (confirm in plain words: "Hoops Club stops and hides. Nothing is deleted. You can restore it."), restore for archived ones.
+  - **Sign out** (moves here from wherever it is now).
+- When State's `company.id` changes under the client (another tab switched), it resets local state the same way.
+- `client/dev/mock-server.js` supports all of it.
+
+## M.8 Ownership
+| Worker | Branch | Files |
+| --- | --- | --- |
+| Server | `m/server` | everything under `server/` except migrations, `server/clock.js`, `server/events/log.js`; `scripts/` only where `getCompany()` is used; new `test/companies.test.js`; existing tests only where a fixture must change (never weaken an assertion) |
+| Client | `m/client` | `client/*` |
+| Lead | `main` | migrations, config, docs |
