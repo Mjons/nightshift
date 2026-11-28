@@ -6,7 +6,9 @@
 // Env:
 //   PORT=4747               port (127.0.0.1 only)
 //   MOCK_DELAY_MS=1500      time per simulated agent run
-//   MOCK_START=setup        jump straight to a stage or a Phase 1 scenario (owner password is "nightshift"):
+//   MOCK_START=setup        jump straight to a stage or a Phase 1 scenario (owner password is "nightshift").
+//                           Every seeded scenario runs as the High Signal sample template; only a real
+//                           walk through setup can make a blank company (CONTRACTS.md C.1, C.3):
 //                           Phase 0: setup | login | name_chief | ask | drafting | brief_review | working | results
 //                           Phase 1: p1-day2        Load Map offer, daily question open
 //                                    p1-day3        Load Map open with items, a Drafter draft in Needs You
@@ -195,6 +197,14 @@ const POOL = [
 const ALL_APPLICANTS = [...APPLICANTS, ...POOL];
 
 const RED_LINES = ['No agent accepts an applicant.', 'No agent rejects an applicant.', 'No agent contacts an applicant.'];
+// company_defaults in config/nightshift.config.json (CONTRACTS.md C.0).
+const DEFAULT_RED_LINES = [
+  'No agent sends, posts or publishes anything.',
+  'No agent contacts anyone.',
+  'No agent pays, buys or deletes anything.',
+];
+const WORKSPACE_DIR = path.resolve(HERE, '..', '..', 'workspace');
+const SAMPLE_DIR = path.resolve(HERE, '..', '..', 'sample');
 const PASSWORD = 'nightshift';
 
 let db;
@@ -228,6 +238,11 @@ function reset(opts = {}) {
   const drafter = { id: 'agent-drafter', name: 'Drafter', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
   db = {
     owner: null,
+    // The seeded row. Setup names it; seeded scenarios keep the High Signal sample.
+    company: {
+      id: 'co-1', name: 'High Signal', description: '', template: 'highsignal', web_search: true,
+      workspace_dir: null, red_lines: RED_LINES, setup_done: false,
+    },
     sessions: new Set(),
     chief: { id: 'agent-chief', name: null, status: 'idle', model: 'claude-opus-5-5' },
     worker,
@@ -350,13 +365,56 @@ function answer(text) {
     log('module.state_changed', 'system', null, { details: { module: 'needs_you', from: 'locked', to: 'unlocked' } });
   }
   say("Let's hand that off. I'll draft the brief.");
-  newBrief({ source_answer: text });
+  if (isBlank()) {
+    // C.3: the answer becomes a handed-off Load Map item and a Drafter brief for it.
+    const item = addLoadItem(
+      { title: shortTitle(text), detail: text, bucket: 'hand_off', state: 'handed_off', type_key: 'general', type_label: 'general drafting' },
+      'answer',
+      'agent',
+    );
+    const b = newBrief({ source_answer: text, type_key: 'general', load_item_id: item.id });
+    item.brief_id = b.id;
+  } else {
+    newBrief({ source_answer: text });
+  }
   db.chief.status = 'running';
   log('agent.run.started', 'agent', db.chief.name);
   later(DELAY, () => finishBriefDraft(text));
 }
 
+const isBlank = () => db.company.template === 'blank';
+
+// At most 80 characters, cut at a word.
+function shortTitle(text) {
+  const t = String(text).trim().replace(/\s+/g, ' ').replace(/[.!?]+$/, '');
+  if (t.length <= 80) return t;
+  const cut = t.slice(0, 80);
+  const at = cut.lastIndexOf(' ');
+  return (at > 30 ? cut.slice(0, at) : cut).replace(/[,;:]$/, '');
+}
+
+function finishGeneralBriefDraft() {
+  const item = db.p1.loadItems.find((i) => i.id === db.brief.load_item_id);
+  const c = companyShape();
+  const where = c.folder_is_default ? "Nightshift's workspace folder" : c.folder;
+  const note = 'Drafter takes this one. Check the brief, then confirm.';
+  Object.assign(db.brief, {
+    state: 'draft',
+    goal: `Draft "${item?.title || 'this'}" for you to review.`,
+    done_looks_like: 'One draft in Needs You that you can approve, edit or send back.',
+    limits: `Draft only. Nothing is sent to anyone. Follows the ${db.company.name} red lines.`,
+    check_in: 'The draft lands in Needs You when it is done.',
+    access_needed: `Read ${where}. ${c.web_search ? 'Web search.' : 'No web search.'}`,
+    chief_note: note,
+  });
+  db.chief.status = 'idle';
+  say(note, 'brief_card', { brief_id: db.brief.id });
+  spend(0.18, db.chief.name);
+  log('brief.drafted', 'agent', db.chief.name, { details: { matched_answer: true } });
+}
+
 function finishBriefDraft(text) {
+  if (isBlank()) return finishGeneralBriefDraft();
   const matched = /applica|review|vett|screen/i.test(text);
   const note = matched
     ? 'Here is the brief. Applicant Reader drafts one page per new applicant. You decide on every one.'
@@ -425,6 +483,16 @@ function applicantAgent() {
 
 function generalDraft(task) {
   const t = task.subject_label || 'the task';
+  if (isBlank()) {
+    return {
+      title: `Draft: ${t}`,
+      summary: `A first pass at "${t}", written from what you told ${db.chief.name}. Read it, change what is off, then use it yourself.`,
+      draft: `${flags.simulate ? '[SIMULATED]\n\n' : ''}Hi everyone,\n\nHere is this week in one place, so nobody has to dig for it:\n\n1. Saturday practice, 9:00 to 10:30, main gym. Doors open at 8:45.\n2. Bring a water bottle and indoor shoes.\n3. If plans change, reply to this note and I will sort it out.\n\nSee you Saturday,\n${db.owner.name}`,
+      assumptions: ['You send this yourself. Nightshift sends nothing.', 'Times and place are placeholders until you check them.'],
+      questions: ['Is anything different this week, like a new time or a closed gym?'],
+      sources: ['Your answer to the daily question'],
+    };
+  }
   return {
     title: `Draft: ${t}`,
     summary: `A first pass at "${t}", written from what you told ${db.chief.name}. Read it, change what is off, then use it yourself.`,
@@ -1120,10 +1188,38 @@ function taskShape(t) {
   return { id, state, subject_ref, subject_label, result, result_state, review_note, error, simulated, created_at, finished_at, reviewed_at, sampled, rung };
 }
 
+function companyShape() {
+  const c = db.company;
+  const folder = c.workspace_dir || (c.template === 'highsignal' ? SAMPLE_DIR : WORKSPACE_DIR);
+  return {
+    id: c.id, name: c.name, description: c.description, template: c.template, web_search: c.web_search,
+    folder, folder_is_default: !c.workspace_dir, red_lines: [...c.red_lines],
+  };
+}
+
+// C.1 checks, in plain words. Returns [field, code, message] or null.
+function checkFolder(v) {
+  if (v == null || v === '') return null;
+  if (typeof v !== 'string') return ['bad_folder', 'The folder must be a path.'];
+  const t = v.trim();
+  if (!t) return null;
+  if (t === 'bad') return ['bad_folder', 'That folder does not exist on this computer. Check the path, or leave it empty to use the Nightshift workspace.'];
+  if (!path.win32.isAbsolute(t) && !path.posix.isAbsolute(t)) return ['bad_folder', 'Use the full path, starting from the drive, like C:\\Clubs\\Downtown Hoops.'];
+  if (/^([a-zA-Z]:)?[\\/]*$/.test(t)) return ['bad_folder', 'That is a whole drive. Pick one folder inside it.'];
+  return null;
+}
+function checkRedLines(v) {
+  if (v === undefined) return null;
+  if (!Array.isArray(v) || v.length < 1 || v.length > 10 || v.some((l) => typeof l !== 'string' || !l.trim() || l.trim().length > 200)) {
+    return ['bad_red_lines', 'Red lines need 1 to 10 lines, each under 200 characters.'];
+  }
+  return null;
+}
+
 function fullState(req) {
   const s = stage(req);
-  const company = { id: 'co-1', name: 'High Signal', red_lines: RED_LINES };
-  if (s === 'setup' || s === 'login') return { stage: s, simulate: flags.simulate, company: { name: company.name } };
+  if (s === 'setup' || s === 'login') return { stage: s, simulate: flags.simulate, company: { name: db.company.name } };
+  const company = companyShape();
   const base = {
     stage: s,
     simulate: flags.simulate,
@@ -1153,6 +1249,7 @@ const P1_STEPS = ['p1-day2', 'p1-day3', 'p1-day4', 'p1-day5', 'p1-copilot', 'p1-
 function seed(start) {
   if (start === 'setup') return;
   db.owner = { name: 'Michael', password: PASSWORD };
+  db.company.setup_done = true;
   log('owner.created', 'member', 'Michael');
   if (start === 'login' || start === 'name_chief') return;
   nameChief('Atlas');
@@ -1384,8 +1481,37 @@ const server = http.createServer(async (req, res) => {
     if (db.owner) return err(res, 409, 'exists', 'An owner already exists.');
     if (typeof body.name !== 'string' || !body.name.trim()) return err(res, 400, 'name_required', 'Name is required.');
     if (typeof body.password !== 'string' || body.password.length < 8) return err(res, 400, 'weak_password', 'Password needs 8 characters or more.');
+    const co = body.company;
+    if (co !== undefined) {
+      if (!co || typeof co !== 'object') return err(res, 400, 'bad_company', 'Company details are missing.');
+      const cname = typeof co.name === 'string' ? co.name.trim() : '';
+      if (cname.length < 1 || cname.length > 60) return err(res, 400, 'bad_company_name', 'Give your company a name of 1 to 60 characters.');
+      if (co.description != null && (typeof co.description !== 'string' || co.description.length > 280)) return err(res, 400, 'bad_description', 'Keep what it does under 280 characters.');
+      if (!['blank', 'highsignal'].includes(co.template)) return err(res, 400, 'bad_template', 'Pick one of the two starting points.');
+      const bad = checkFolder(co.workspace_dir) || (co.template === 'blank' ? checkRedLines(co.red_lines) : null);
+      if (bad) return err(res, 400, bad[0], bad[1]);
+      if (co.web_search != null && typeof co.web_search !== 'boolean') return err(res, 400, 'bad_web_search', 'Web search is on or off.');
+      const c = db.company;
+      c.name = cname;
+      c.description = (co.description || '').trim();
+      c.template = co.template;
+      c.workspace_dir = typeof co.workspace_dir === 'string' && co.workspace_dir.trim() ? co.workspace_dir.trim() : null;
+      c.web_search = Boolean(co.web_search);
+      if (co.template === 'blank') {
+        c.red_lines = Array.isArray(co.red_lines) ? co.red_lines.map((l) => l.trim()) : [...DEFAULT_RED_LINES];
+        // The Applicant Reader retires; the Drafter is the one worker.
+        const drafter = agentById('agent-drafter');
+        db.agents = [drafter];
+        db.worker = drafter;
+      }
+    }
+    db.company.setup_done = true;
     db.owner = { name: body.name.trim(), password: body.password };
     log('owner.created', 'member', db.owner.name);
+    const c = db.company;
+    log('company.set_up', 'member', db.owner.name, {
+      details: { template: c.template, has_folder: Boolean(c.workspace_dir), web_search: c.web_search, red_lines: c.red_lines.length },
+    });
     newSession(res);
     return send(res, 201, { ok: true });
   }
@@ -1417,6 +1543,23 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (p === '/api/thread' && m === 'GET') return send(res, 200, { thread_id: 'thread-1', messages: db.messages });
+
+  if (p === '/api/company' && m === 'PATCH') {
+    const allowed = ['description', 'red_lines', 'web_search', 'workspace_dir'];
+    const keys = Object.keys(body);
+    if (!keys.length || keys.some((k) => !allowed.includes(k))) return err(res, 400, 'bad_fields', 'Unknown or missing fields.');
+    if ('description' in body && (typeof body.description !== 'string' || body.description.length > 280)) return err(res, 400, 'bad_description', 'Keep what it does under 280 characters.');
+    if ('web_search' in body && typeof body.web_search !== 'boolean') return err(res, 400, 'bad_web_search', 'Web search is on or off.');
+    const bad = ('workspace_dir' in body ? checkFolder(body.workspace_dir) : null) || ('red_lines' in body ? checkRedLines(body.red_lines) : null);
+    if (bad) return err(res, 400, bad[0], bad[1]);
+    const c = db.company;
+    if ('description' in body) c.description = body.description.trim();
+    if ('web_search' in body) c.web_search = body.web_search;
+    if ('workspace_dir' in body) c.workspace_dir = typeof body.workspace_dir === 'string' && body.workspace_dir.trim() ? body.workspace_dir.trim() : null;
+    if ('red_lines' in body) c.red_lines = body.red_lines.map((l) => l.trim());
+    log('company.updated', 'member', db.owner.name, { details: { fields: keys } });
+    return send(res, 200, { company: companyShape() });
+  }
 
   const s = stage(req);
   if (p === '/api/chief/name' && m === 'POST') {

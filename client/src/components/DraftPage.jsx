@@ -273,7 +273,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
         <h2 id="draft-name" className="draft-name">{item.subject_label || page.applicant_id}</h2>
         <span className="draft-by mono">
           {isSampled(item, task) && <SampledTag />}
-          <AgentSquare size={9} /> Drafted by {item.body?.agent_name || 'Applicant Reader'}
+          <AgentSquare size={9} /> Drafted by {item.body?.agent_name || 'an agent'}
           {task?.simulated ? ' (simulated)' : ''}
         </span>
       </div>

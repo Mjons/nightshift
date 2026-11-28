@@ -87,6 +87,21 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .brand-line { width: 14px; height: 1px; background: linear-gradient(90deg, var(--blue), var(--amber)); }
 .brand-name { font-weight: 700; letter-spacing: 0.01em; }
 .brand-company { color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand-co { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.brand-meta {
+  display: flex;
+  min-width: 0;
+  max-width: 420px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: rgba(127, 139, 171, 0.85);
+  white-space: nowrap;
+}
+.brand-meta > span { flex: 0 0 auto; }
+.brand-meta > .brand-folder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.brand-meta .is-on { color: var(--muted); }
+.brand-sep { padding: 0 6px; }
+.brand-co { min-width: 120px; }
 .topbar-right { display: flex; align-items: center; gap: 18px; white-space: nowrap; }
 
 .sim-banner {
@@ -182,6 +197,100 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .gate-title { font-size: 28px; letter-spacing: -0.02em; }
 .gate-sub { color: var(--muted); margin-top: 6px; }
 .gate-card .btn-block { margin-top: 24px; padding: 11px 16px; }
+
+/* Setup: you, then your company. Two calm columns that fold into one on narrow windows. */
+.gate-setup { display: flex; min-height: 0; overflow-y: auto; padding: 18px 24px; }
+.gate-setup > .setup-card { margin: auto; }
+.setup-card { width: min(880px, 100%); padding: 22px 32px 20px; }
+.setup-card .input { padding: 8px 12px; }
+.setup-head { display: flex; align-items: center; gap: 18px; }
+.setup-head .gate-mark { margin-bottom: 0; }
+.setup-head .gate-title { font-size: 22px; line-height: 1.15; }
+.setup-head .gate-sub { margin-top: 2px; font-size: 14px; }
+.setup-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 36px; }
+.setup-col { min-width: 0; }
+.setup-group { border: 0; margin: 16px 0 0; padding: 0; min-width: 0; }
+.setup-legend {
+  width: 100%;
+  padding: 0 0 7px;
+  color: var(--muted);
+  font-size: 10.5px;
+  border-bottom: 1px solid var(--hair);
+}
+.setup-group .field { margin-top: 10px; }
+.setup-lines { resize: vertical; line-height: 1.45; min-height: 118px; font-size: 14px; }
+.input-path { font-family: var(--mono); font-size: 13px; }
+.input::placeholder { color: rgba(127, 139, 171, 0.75); }
+.input.is-bad { border-color: var(--coral); }
+.field-error { font-size: 12px; color: var(--coral); }
+.kids-row { margin-top: 8px; }
+.btn-small { padding: 5px 11px; font-size: 12.5px; border-radius: 8px; }
+.setup-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 18px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hair);
+}
+.setup-start { min-width: 160px; padding: 11px 28px; }
+.setup-card .form-error { text-align: right; }
+
+.choice-list { display: flex; flex-direction: column; gap: 6px; }
+.choice {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px solid var(--hair-2);
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.choice:hover { border-color: rgba(243, 246, 255, 0.32); }
+.choice.is-on { border-color: rgba(127, 180, 255, 0.7); background: rgba(127, 180, 255, 0.06); }
+.choice input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.choice:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 2px; }
+.choice-dot { flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--faint); }
+.choice.is-on .choice-dot { border-color: var(--blue); background: var(--blue); box-shadow: inset 0 0 0 3px var(--panel); }
+
+.switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.switch {
+  position: relative;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--hair-2);
+  background: rgba(10, 15, 30, 0.6);
+  transition: background var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease);
+}
+.switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--faint);
+  transition: transform var(--t-fast) var(--ease), background var(--t-fast) var(--ease);
+}
+.switch-input:checked + .switch { background: rgba(127, 180, 255, 0.22); border-color: var(--blue); }
+.switch-input:checked + .switch::after { transform: translateX(14px); background: var(--blue); }
+.switch-input:focus-visible + .switch { outline: 2px solid var(--blue); outline-offset: 2px; }
+.switch-label { color: var(--muted); }
+.switch-state { margin-left: auto; color: var(--faint); font-size: 10.5px; }
+.switch-state.is-on { color: var(--blue); }
+
+@media (max-width: 860px) {
+  .setup-cols { grid-template-columns: minmax(0, 1fr); }
+  .setup-card { padding: 22px 22px 20px; }
+}
 
 /* ---------- work area ---------- */
 .work {
@@ -564,6 +673,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
   background: rgba(255, 122, 107, 0.06);
 }
 .red-lines .field-label { color: var(--coral); }
+.red-lines-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.red-lines-edit { font-size: 10px; color: var(--faint); padding: 2px; }
+.red-lines-edit:hover { color: var(--coral); }
+.red-lines-input { margin-top: 8px; font-size: 14px; border-color: rgba(255, 122, 107, 0.4); }
+.red-lines-input:focus { border-color: var(--coral); box-shadow: 0 0 0 3px rgba(255, 122, 107, 0.16); }
+.red-lines-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 10px; }
+.red-lines-actions .card-aside { font-size: 12px; }
 .red-lines ul { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
 .red-lines li { color: var(--coral); font-size: 14px; padding-left: 14px; position: relative; }
 .red-lines li::before { content: ''; position: absolute; left: 0; top: 0.62em; width: 6px; height: 6px; border-radius: 1px; background: var(--coral); }
@@ -959,7 +1075,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 @media (max-width: 960px) {
   .topbar { padding: 0 14px; }
   .topbar-right { gap: 12px; }
-  .brand-company { display: none; }
+  .brand-meta { max-width: 300px; }
   .card { --pad: 18px; }
 }
 

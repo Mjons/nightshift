@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { api } from '../api.js';
 import { Moon } from './Node.jsx';
 import { emergeFrom, flyInto } from '../motion.js';
+import { linesOf, redLinesProblem } from '../redlines.js';
 
 export const BRIEF_FIELDS = [
   ['goal', 'Goal'],
@@ -33,7 +34,7 @@ function AutoText({ id, value, onChange, onBlur, readOnly }) {
   );
 }
 
-export default function BriefCard({ brief, redLines, chiefName, chiefRef, emerge, onConfirmStart, onConfirmed, onClose, inboxOpen, onShowInbox }) {
+export default function BriefCard({ brief, redLines, onRedLinesSaved, chiefName, chiefRef, emerge, onConfirmStart, onConfirmed, onClose, inboxOpen, onShowInbox }) {
   const [values, setValues] = useState(() => pick(brief));
   const [save, setSave] = useState('idle'); // idle | dirty | saving | saved | error
   const [saveError, setSaveError] = useState('');
@@ -154,16 +155,7 @@ export default function BriefCard({ brief, redLines, chiefName, chiefRef, emerge
         ))}
       </div>
 
-      {redLines?.length > 0 && (
-        <div className="red-lines">
-          <div className="field-label mono">Company red lines</div>
-          <ul>
-            {redLines.map((r) => (
-              <li key={r}>{r}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {Array.isArray(redLines) && <RedLines lines={redLines} onSaved={onRedLinesSaved} />}
 
       {saveError && <p className="form-error" role="alert">{saveError}</p>}
       {confirmError && <p className="form-error" role="alert">{confirmError}</p>}
@@ -179,6 +171,94 @@ export default function BriefCard({ brief, redLines, chiefName, chiefRef, emerge
         </div>
       )}
     </section>
+  );
+}
+
+// The company's red lines, with a small editor (PATCH /api/company { red_lines }, CONTRACTS.md C.1).
+function RedLines({ lines, onSaved }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const areaRef = useRef(null);
+
+  useLayoutEffect(() => {
+    if (!editing || !areaRef.current) return;
+    const el = areaRef.current;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight + 2}px`;
+  }, [editing, text]);
+
+  function start() {
+    setText(lines.join('\n'));
+    setError('');
+    setEditing(true);
+    requestAnimationFrame(() => areaRef.current?.focus());
+  }
+
+  async function save() {
+    const next = linesOf(text);
+    const problem = redLinesProblem(next);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      await api.patchCompany({ red_lines: next });
+      setEditing(false);
+      await onSaved?.();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className={`red-lines ${editing ? 'is-editing' : ''}`}>
+      <div className="red-lines-head">
+        {editing ? (
+          <label className="field-label mono" htmlFor="red-lines-edit">Company red lines, one per line</label>
+        ) : (
+          <span className="field-label mono">Company red lines</span>
+        )}
+        {!editing && (
+          <button type="button" className="btn-link mono red-lines-edit" onClick={start}>Edit red lines</button>
+        )}
+      </div>
+      {editing ? (
+        <>
+          <textarea
+            id="red-lines-edit"
+            ref={areaRef}
+            className="brief-input red-lines-input"
+            rows={3}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setEditing(false);
+            }}
+          />
+          {error && <p className="form-error" role="alert">{error}</p>}
+          <div className="red-lines-actions">
+            <button type="button" className="btn btn-secondary btn-small" onClick={save} disabled={saving}>
+              {saving ? 'Saving' : 'Save'}
+            </button>
+            <button type="button" className="btn-link mono" onClick={() => setEditing(false)} disabled={saving}>Cancel</button>
+          </div>
+        </>
+      ) : lines.length ? (
+        <ul>
+          {lines.map((r, i) => (
+            <li key={`${i}-${r}`}>{r}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="muted">None set.</p>
+      )}
+    </div>
   );
 }
 

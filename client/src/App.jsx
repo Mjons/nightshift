@@ -282,7 +282,7 @@ export default function App() {
   if (stage === 'setup') {
     return (
       <Shell state={state} offline={offline}>
-        <Setup companyName={state.company?.name} onDone={refresh} />
+        <Setup onDone={refresh} />
       </Shell>
     );
   }
@@ -309,6 +309,7 @@ export default function App() {
         key={`draft-${reviewBrief.id}`}
         brief={reviewBrief}
         redLines={state.company?.red_lines}
+        onRedLinesSaved={refresh}
         chiefName={chiefName}
         chiefRef={chiefRef}
         emerge
@@ -345,6 +346,7 @@ export default function App() {
         key={`view-${fresh.id}-${fresh.state}`}
         brief={fresh}
         redLines={state.company?.red_lines}
+        onRedLinesSaved={refresh}
         chiefName={chiefName}
         chiefRef={chiefRef}
         emerge
@@ -481,7 +483,8 @@ function Shell({ state, offline, tools, children, onClockMoved }) {
             <Moon size={12} />
           </span>
           <span className="brand-name">Nightshift</span>
-          {state.company?.name && <span className="brand-company mono">{state.company.name}</span>}
+          {/* Before setup the name is only the seeded row's, so it waits until the owner has named the company. */}
+          {state.stage !== 'setup' && state.company?.name && <CompanyLine company={state.company} />}
         </div>
         <div className="topbar-right">
           {state.simulate && (
@@ -502,4 +505,34 @@ function Shell({ state, offline, tools, children, onClockMoved }) {
       {children}
     </div>
   );
+}
+
+// The company's name, then a quiet line: the folder agents read and whether web search is on.
+function CompanyLine({ company }) {
+  const hasMeta = company.folder != null || company.web_search != null;
+  // The default folder of a blank company is Nightshift's own workspace; the sample's default is its project folder.
+  const folder =
+    company.folder_is_default && company.template !== 'highsignal' ? 'Nightshift workspace' : shortPath(company.folder) || 'Nightshift workspace';
+  return (
+    <div className="brand-co">
+      <span className="brand-company mono" title={company.description || undefined}>{company.name}</span>
+      {hasMeta && (
+        <span className="brand-meta">
+          <span className="brand-folder" title={company.folder ? `Agents read ${company.folder}` : undefined}>
+            Reads {folder}
+          </span>
+          <span className="brand-sep" aria-hidden="true">·</span>
+          <span className={company.web_search ? 'is-on' : ''}>Web search {company.web_search ? 'on' : 'off'}</span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+// A long path keeps its last two folders, which say the most: ...\Clubs\Downtown Hoops
+function shortPath(p) {
+  if (!p || p.length <= 32) return p;
+  const sep = p.includes('\\') ? '\\' : '/';
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  return parts.length > 2 ? `...${sep}${parts.slice(-2).join(sep)}` : p;
 }
