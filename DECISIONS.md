@@ -128,3 +128,29 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 
 ### 27. Upgrades on start
 - **What:** `npm start` now runs `scripts/upgrade.js` after migrating. It adds `KEYRING_KEY` and `SAMPLE_STATUS_URL` to an existing `.env` and creates the status-only role. Existing data is kept. The Phase 0 applicant brief becomes a standing brief.
+
+### 28. No offers on day 1
+- **What:** `limits.first_offer_day: 2` in the Founder file. Day 1 is the Phase 0 sitting, which already unlocked briefs and Needs You. Without it, finishing Phase 0 would trigger the Roster offer in the same sitting.
+
+### 29. Offers that go stale are withdrawn
+- A promotion offer is withdrawn if the agent's rung moved since it was made. A Keyring offer is withdrawn once nothing is blocked on that access. Otherwise a stale offer would block every later offer.
+- Keyring offers are keyed per grant generation, so an expired or revoked grant can be asked for again.
+
+### 30. How actions fail closed (Worker 2b)
+- A request at Shadow is dropped and logged as `tool.denied`. A request that does not fit its task (unknown action, wrong type, another applicant) is stored and failed at once. At most 5 requests per run.
+- An action runs only if the owner approved it, or the task ran at Solo or Silent unsampled and the agent is still at one of those rungs. A demotion while waiting fails it.
+- The grant must match the agent, action and task type exactly. A grant that will not decrypt, a refused login or any database error fails the action, with a plain sentence, never the raw database message. Revoked and expired grants have their ciphertext wiped.
+
+### 31. Load Map and daily question (Worker 2a)
+- The daily question is skipped on a day Chief already asked anything, and not repeated while the last one is unanswered.
+- Hand-off waits (409) while another brief is drafting or in draft. An item with no type goes to `general`. A new type starts at Shadow.
+- A new specialist takes over queued and blocked tasks of its type and open briefs of that type. A name that clashes with any agent, Chief included, is refused.
+
+### 32. Guide engine details (Worker 1)
+- `{count}` in the Scoreboard line is all tasks finished so far: seven active days can stretch past a calendar week.
+- The boss window only counts owner events after the start; signing in or out does not break it. Ending early still writes a report.
+- `GET /api/score` and the Keyring routes answer 403 `locked` until their module is unlocked.
+
+### 33. Agents (Worker 3)
+- The playbook is chosen by purpose, so the answer format always matches. A failed run never carries actions. At Shadow the action tool does not exist at all.
+- Text from the owner, lessons and Load Map items has `<` and `>` swapped for look-alikes so it cannot close the tags that mark it as data.

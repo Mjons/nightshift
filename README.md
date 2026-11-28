@@ -35,6 +35,20 @@ Nightshift never touches your system Postgres or its `postgres` password. It onl
 
 Approving a page approves the draft, not the applicant. Nothing is sent to anyone.
 
+## The first week (Phase 1)
+
+Nothing new shows on day 1. From day 2, Chief makes at most one offer a day, and each one unlocks the next piece:
+
+1. **Load Map.** Everything still on you, sorted into keep or hand off. Hand an item off and the Drafter writes a first draft.
+2. **Roster.** After five hand-offs of one kind, you name a specialist for it.
+3. **Trust Ladder.** Five untouched approvals in a row earns a promotion: Shadow, Co-pilot, Solo, Silent. One edit or send-back drops a rung.
+4. **Keyring.** From Co-pilot up, an agent can ask to mark an applicant reviewed. The first time that needs access, Chief asks you for a scoped grant (status only, 7 days). Agents never hold the login; Nightshift does the change itself.
+5. **Scoreboard.** After seven active days: the week's score and your first afternoon offline.
+
+Chief asks the daily question again each morning. Ask Chief for any piece by name to unlock it early. Two invented applicants arrive in the sample data each day.
+
+To try the week in minutes, add `NIGHTSHIFT_DEV_CLOCK=1` to `.env`. A DEV CLOCK control appears in the header (+4 h, +1 day). Remove the line for real use.
+
 ## Swap in the real High Signal data later
 
 Change two lines in `.env`:
