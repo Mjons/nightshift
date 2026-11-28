@@ -162,3 +162,18 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - A demotion posts one line from Chief saying why, and how to earn the rung back.
 - An agent appears on the map once it has produced any result.
 - The Scoreboard offer's number is taken when the offer is made and says "so far", because work keeps finishing while the offer waits.
+
+## Phase 1.1: your company, not High Signal (2026-11-28)
+
+### 35. Setup names the company; High Signal is a template
+- **Why:** set up for a kids' basketball club, everything was bent back into High Signal applicant review.
+- **What:** setup asks for the company name, a one-line description, a template (`blank` by default, or the High Signal sample), the folder agents may read, red lines and web search. A blank company's first answer becomes a general brief for the Drafter. The Applicant Reader, sample feed, standing applicant brief and "mark reviewed" exist only in the High Signal template.
+- **Defaults:** web search off, three generic red lines (no sending, no contacting, no paying or deleting), the folder is Nightshift's own `workspace/`. Setup offers two more lines for work with children.
+- **Folder rules:** absolute, exists, not a drive root, not the home folder itself, not the Nightshift folder or anything inside it except `workspace/`.
+- **Older installs** become the High Signal template and keep their data.
+
+### 36. Server details (C1 server worker)
+- Template checks sit inside the feed, the standing poll and the action code, and read the template fresh from the database.
+- A Chief job with no template is read as High Signal so older callers behave as before. The server always sends `template`, `company_description` and `web_search`.
+- High Signal setup keeps the sample's red lines and adds the owner's. A blank company with an empty list gets the defaults. Editing the list down to nothing is refused.
+- In a blank company, applicant review is not offered to Chief as a task type; a stray applicant task fails with a plain message. A retired agent is refused before any run is logged.
