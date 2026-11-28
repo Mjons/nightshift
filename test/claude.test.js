@@ -25,6 +25,7 @@ let checkCalls = 0;
 // Windows launches: recorded, never spawned.
 const launches = [];
 
+let fakeRunner = null;
 const usage = { model: 'm', tokens_in: 1, tokens_out: 1, tokens_cache_read: 0, tokens_cache_write: 0, cost_usd: 0.01, web_searches: 0, num_turns: 1, duration_ms: 1 };
 const page = (id) => ({
   applicant_id: id, headline: 'h', summary: 's',
@@ -90,7 +91,7 @@ before(async () => {
     company: await import('../server/flow/company.js'),
     pool: await import('../server/db/pool.js'),
   };
-  m.runs.setRunner(async (j) => {
+  fakeRunner = async (j) => {
     jobs.push(j);
     const base = { run_id: j.run_id, simulated: j.simulate === true, text: '', tool_calls: [], api_key_source: 'oauth', usage, ok: true, error: null };
     if (j.purpose === 'chief_brief') {
@@ -98,7 +99,8 @@ before(async () => {
     }
     if (j.purpose === 'applicant_review') return { ...base, structured: page(j.input.applicant_id) };
     return { ...base, structured: { draft: 'd', notes: [], sources: [] } };
-  });
+  };
+  m.runs.setRunner(fakeRunner);
   m.claude.setCheckRunner(async (job, opts) => {
     checkCalls++;
     return (nextCheck || checkWith(PLAN))(job, opts);
@@ -288,6 +290,50 @@ test('runs do not start while not signed in or blocked; the queue stops and asks
   assert.equal(jobs.length, n + 1);
   assert.equal(jobs.at(-1).simulate, true);
   await m.pool.query('update company set test_mode = false where id = $1', [companyId]);
+});
+
+test('Try again works after signing in, without pressing Check; real runs update the chip', async () => {
+  const s = await state();
+  const company = await m.company.getCompanyById(companyId);
+  const { chief } = await m.company.getAgents(companyId);
+  const subject = { type: 'brief', id: s.brief.id };
+  const ask = () => m.runs.runAgent({ company, agent: chief, purpose: 'chief_chat', rung: 'none', input: { text: 'hi' }, subject });
+
+  // Stored "not connected", then the owner signs in in Claude Code (the next check would say so).
+  nextCheck = checkWith(NONE);
+  await call('POST', '/api/claude/check', {});
+  nextCheck = checkWith(PLAN);
+  m.runs.resetRecheckThrottle();
+  const checksBefore = checkCalls;
+  const n = jobs.length;
+  const r = await ask();
+  assert.equal(r.status, 'ok', 'the run re-checked and went ahead');
+  assert.equal(checkCalls, checksBefore + 1);
+  assert.equal(jobs.length, n + 1);
+  assert.equal((await state()).claude.state, 'connected');
+
+  // Still not signed in: one recheck, then refused; a second try inside 15 s does not re-check.
+  nextCheck = checkWith(NONE);
+  await call('POST', '/api/claude/check', {});
+  m.runs.resetRecheckThrottle();
+  const c2 = checkCalls;
+  assert.equal((await ask()).error.code, 'auth');
+  assert.equal((await ask()).error.code, 'auth');
+  assert.equal(checkCalls, c2 + 1);
+
+  // A run that cannot sign in marks the chip "not connected"; one that works marks it "connected".
+  nextCheck = checkWith(PLAN);
+  await call('POST', '/api/claude/check', {});
+  m.runs.setRunner(async (j) => ({ run_id: j.run_id, ok: false, simulated: false, structured: null, text: '', tool_calls: [], api_key_source: null, usage: null, error: { code: 'auth', message: 'x' } }));
+  try {
+    assert.equal((await ask()).error.code, 'auth');
+  } finally {
+    m.runs.setRunner(fakeRunner);
+  }
+  assert.equal((await state()).claude.state, 'not_signed_in');
+  await m.pool.query(`update claude_status set state = 'unknown' where company_id = $1`, [companyId]);
+  assert.equal((await ask()).status, 'ok');
+  assert.equal((await state()).claude.state, 'connected');
 });
 
 test('connect: the command and steps; Windows opens a console, elsewhere nothing is launched', async () => {

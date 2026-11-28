@@ -190,3 +190,8 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 
 ### 38. Security fix found during this work
 - Agent processes and Claude Code were receiving `KEYRING_KEY` and `SAMPLE_STATUS_URL` in their environment. Both are now removed, along with the database URLs and session secret.
+
+### 39. Review fixes for the Claude connection
+- **Try again works after signing in.** A stored "not connected" or "blocked" is re-checked (free light check, at most every 15 seconds) before a run is refused. Before, Try again kept failing on the old status until the owner pressed Check again.
+- **Real runs update the chip.** A run that fails to sign in marks Claude "not connected"; a run that works marks it "connected".
+- `ANTHROPIC_BASE_URL` is no longer passed to Claude Code, so it cannot be pointed at another server past the plan login.

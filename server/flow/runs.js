@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto';
 import { query } from '../db/pool.js';
 import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
+import { now } from '../clock.js';
 import { checkSpend, recordCapHit } from './spend.js';
 
 export const AUTH_MESSAGE =
   'Nightshift could not sign in to Claude. Sign in to Claude Code on this machine: click "Claude" ' +
-  'at the top of the page and press Connect, then press Try again.';
+  'at the top of the page, press Connect and sign in, then press Try again.';
 
 const PLAIN = {
   auth: AUTH_MESSAGE,
@@ -86,11 +87,61 @@ function failure(runId, code, message, simulated = false) {
  * Test mode and the last connection check, read fresh: the company object a caller hands in can
  * be older than the owner's last switch or check (the ticker keeps one around).
  */
-async function connectionGate(companyId) {
+async function readGate(companyId) {
   const { rows: [r] } = await query(
     `select c.test_mode, s.state from company c left join claude_status s on s.company_id = c.id where c.id = $1`,
     [companyId]);
   return { simulate: simulateMode({ test_mode: r?.test_mode === true }), state: r?.state || null };
+}
+
+// A stored "not connected" can be stale: the owner may have signed in since. Before refusing, run
+// one free light check (at most every 15 s per company, so a busy queue does not hammer Claude Code).
+const RECHECK_MS = 15_000;
+const lastRecheck = new Map(); // companyId -> Date.now() of the last pre-run recheck
+const BLOCKING = new Set(['not_signed_in', 'blocked']);
+/** Tests: forget the recheck throttle. */
+export function resetRecheckThrottle() { lastRecheck.clear(); }
+
+async function connectionGate(company) {
+  let gate = await readGate(company.id);
+  if (gate.simulate || !BLOCKING.has(gate.state)) return gate;
+  const last = lastRecheck.get(company.id) || 0;
+  if (Date.now() - last < RECHECK_MS) return gate;
+  lastRecheck.set(company.id, Date.now());
+  try {
+    const { runCheck } = await import('./claude.js');
+    await runCheck(company, { depth: 'light' });
+  } catch (err) {
+    // 409 busy: a check is already running; the stored status stands until it ends.
+    if (err?.status !== 409) console.error('[runs] pre-run check failed:', err?.message);
+  }
+  gate = await readGate(company.id);
+  return gate;
+}
+
+/** A real run just showed what the connection is. Store that, so the chip does not stay wrong. */
+async function noteRunOutcome(companyId, outcome) {
+  const { rows: [r] } = await query('select state from claude_status where company_id = $1', [companyId]);
+  const prev = r?.state || null;
+  let next = null;
+  let message = null;
+  if (outcome === 'auth' && prev !== 'not_signed_in') {
+    next = 'not_signed_in';
+    message = 'An agent run could not sign in to Claude. Press Connect and sign in with your Claude account.';
+  } else if (outcome === 'api_key_refused' && prev !== 'blocked') {
+    next = 'blocked';
+    message = 'An agent run found an API key on this computer and did not use it.';
+  } else if (outcome === 'ok' && prev !== 'connected') {
+    next = 'connected';
+    message = 'An agent run just worked on your Claude account.';
+  }
+  if (!next) return;
+  await query(
+    `insert into claude_status (company_id, state, depth, message, checked_at) values ($1, $2, 'light', $3, $4)
+     on conflict (company_id) do update set state = excluded.state, message = excluded.message, checked_at = excluded.checked_at`,
+    [companyId, next, message, now()]);
+  await logEvent({ company_id: companyId, actor_type: 'system', kind: 'claude.checked', subject_type: 'company', subject_id: companyId,
+    details: { state: next, depth: 'run', source: null } });
 }
 
 function usageColumns(usage) {
@@ -133,7 +184,7 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
   // K.2: the last check said there is no usable sign-in. Starting Claude Code would only fail the
   // same way (or worse, bill a key), so refuse without spawning. The queue stops and asks on these
   // codes exactly as it does when a run reports them. 'unknown' and 'error' do not block.
-  const gate = await connectionGate(company.id);
+  const gate = await connectionGate(company);
   if (!gate.simulate && (gate.state === 'not_signed_in' || gate.state === 'blocked')) {
     const code = gate.state === 'blocked' ? 'api_key_refused' : 'auth';
     const error = { code, message: PLAIN[code] };
@@ -227,6 +278,9 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
   await query(`update agent set status = 'idle' where id = $1`, [agent.id]);
   const usage = usageColumns(result.usage);
   const simulated = result.simulated === true;
+  if (!simulated && (error?.code === 'auth' || error?.code === 'api_key_refused' || !error)) {
+    try { await noteRunOutcome(company.id, error ? error.code : 'ok'); } catch (err) { console.error('[runs] status not updated:', err.message); }
+  }
   if (error) {
     await logEvent({ ...base, ...usage, kind: 'agent.run.failed', details: { run_id: runId, purpose, error, simulated } });
     return { status: 'failed', run_id: runId, result, error };

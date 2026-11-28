@@ -280,6 +280,7 @@ export function ClaudePanel({ claude, onClose, onChanged, connectInfo, setConnec
         <p className="cp-todo-title mono">What to do</p>
         <ol className="cp-steps">
           <li>Remove {keyName(claude.source)} from this computer's settings and from the Nightshift .env file.</li>
+          <li>If Claude Code is signed in with an Anthropic Console account, open it, type /logout, then /login and choose your Claude account.</li>
           <li>Restart Nightshift.</li>
           <li>Press Check again. Agents will then run on your Claude account (the one you chat with), on your plan.</li>
         </ol>
@@ -312,7 +313,8 @@ export function ClaudePanel({ claude, onClose, onChanged, connectInfo, setConnec
   const stepList =
     connectInfo?.steps?.length > 0 ? (
       <ol className="cp-steps">
-        {connectInfo.steps.map((step, i) => (
+        {/* The panel words the first step itself (window opened / paste this line), except when Claude Code was not found. */}
+        {(connectInfo.opened || connectInfo.command ? connectInfo.steps.slice(1) : connectInfo.steps).map((step, i) => (
           <li key={i}>{step}</li>
         ))}
       </ol>
@@ -360,7 +362,7 @@ export function ClaudePanel({ claude, onClose, onChanged, connectInfo, setConnec
               {stepList}
               {connectInfo.command && (
                 <>
-                  <p className="cp-fine cp-gap">No window? Open a Command Prompt, paste this line and press Enter:</p>
+                  <p className="cp-fine cp-gap">No window? Open a terminal (Command Prompt on Windows), paste this line and press Enter:</p>
                   {commandBox}
                 </>
               )}
@@ -369,7 +371,7 @@ export function ClaudePanel({ claude, onClose, onChanged, connectInfo, setConnec
             <>
               <p className="cp-lead">
                 {connectInfo.command
-                  ? 'Open a Command Prompt on this computer, paste this line and press Enter:'
+                  ? 'Open a terminal on this computer (Command Prompt on Windows), paste this line and press Enter:'
                   : 'Open Claude Code on this computer. Then:'}
               </p>
               {connectInfo.command && commandBox}

@@ -33,6 +33,8 @@ export function simulatedFor(job, env = process.env) {
 // Never passed to Claude Code. The runner already removed all but the first from this process.
 const SDK_ENV_DROP = new Set([
   'SAMPLE_DATABASE_URL', 'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL',
+  // Would point Claude Code at another server, past the plan login.
+  'ANTHROPIC_BASE_URL',
 ]);
 
 // SDKAssistantMessageError values that mean the login or account is the problem.
