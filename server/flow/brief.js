@@ -159,11 +159,15 @@ export const ITEM_TITLE_MAX = 80;
 export function shortTitle(text, max = ITEM_TITLE_MAX) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (s.length <= max) return s;
-  const cut = s.slice(0, max + 1);
+  // Prefer the first sentence when it fits: "Rewrote the Saturday schedule." reads better than a cut.
+  const first = s.match(/^(.{12,}?[.!?])\s/);
+  if (first && first[1].length <= max) return first[1].replace(/[.!?]$/, '');
+  const room = max - 3; // leave space for "..." so a cut title looks cut on purpose
+  const cut = s.slice(0, room + 1);
   const space = cut.lastIndexOf(' ');
   // A single very long word has no place to cut, so it is cut hard.
-  const out = space >= Math.floor(max / 3) ? cut.slice(0, space) : s.slice(0, max);
-  return out.replace(/[\s,;:.\-]+$/, '') || s.slice(0, max);
+  const out = space >= Math.floor(room / 3) ? cut.slice(0, space) : s.slice(0, room);
+  return (out.replace(/[\s,;:.\-]+$/, '') || s.slice(0, room)) + '...';
 }
 
 /** The template's day-one task type key from config. High Signal is applicant review. */

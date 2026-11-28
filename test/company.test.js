@@ -174,10 +174,13 @@ test('checkWorkspaceDir accepts Nightshift\'s own workspace folder', () => {
 test('shortTitle cuts at a word, at most 80 characters', () => {
   const t = m.brief.shortTitle(ANSWER);
   assert.ok(t.length <= 80, t);
-  assert.ok(ANSWER.startsWith(t));
-  assert.equal(ANSWER[t.length], ' ', 'cut at a word');
+  // Either the first sentence (when it fits) or a cut at a word, marked with "...".
+  const body = t.endsWith('...') ? t.slice(0, -3) : t;
+  assert.ok(ANSWER.startsWith(body));
+  assert.ok([' ', '.', '!', '?'].includes(ANSWER[body.length]), 'cut at a word or sentence');
   assert.equal(m.brief.shortTitle('  short  answer '), 'short answer');
   assert.equal(m.brief.shortTitle('x'.repeat(200)).length, 80);
+  assert.equal(m.brief.shortTitle('Rewrote the schedule. Then I texted every coach one by one and it took forever to finish.'), 'Rewrote the schedule');
 });
 
 // ---- setup ---------------------------------------------------------------------------------
