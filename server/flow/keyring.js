@@ -8,6 +8,7 @@ import { now } from '../clock.js';
 import { HttpError, badRequest, conflict, notFound } from '../routes/http.js';
 import { encryptSecret } from './crypto.js';
 import { actionDef, actionLabel, runBlockedActions } from './actions.js';
+import { isArchived } from './company.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAY_MS = 86_400_000;
@@ -77,6 +78,8 @@ export async function grantFromOffer(client, { company, offer, tweak, memberId }
 
 /** Logs grant.expired once for every grant whose time ran out. -> number newly expired */
 export async function expireGrants(company) {
+  // M.3: an archived company does nothing; its grants are expired on the first tick after a restore.
+  if (await isArchived(company.id)) return 0;
   return tx(async (client) => {
     await client.query('select pg_advisory_xact_lock(hashtext($1))', ['keyring_expire:' + company.id]);
     const { rows } = await client.query(

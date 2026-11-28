@@ -8,7 +8,7 @@
 import { query, tx } from '../db/pool.js';
 import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
-import { getCompanyById, getAgents, openNeedsYou, postMessage, companyFolder, isHighSignal } from './company.js';
+import { getCompanyById, getAgents, openNeedsYou, postMessage, companyFolder, isHighSignal, isArchived } from './company.js';
 import { runAgent, plainError, STOP_AND_ASK } from './runs.js';
 import { validateApplicantPage, validateGeneralDraft } from './shapes.js';
 import { track } from './background.js';
@@ -47,6 +47,8 @@ export function queueIdle(companyId) {
 
 async function drain(companyId) {
   for (;;) {
+    // M.3: an archived company starts no new work. A run already going finishes; the rest waits.
+    if (await isArchived(companyId)) return;
     // A task whose agent is retired is never picked: it stays queued, on the record, unrun.
     const { rows } = await query(
       `select t.* from task t join brief b on b.id = t.brief_id join agent a on a.id = t.owner_agent_id
@@ -172,6 +174,12 @@ async function runTask(company, queued) {
   };
 
   if (r.status === 'blocked') return 'stop'; // recordCapHit already parked the task as blocked
+
+  // Archived between the pick and the run: the task goes back in line, unrun, for a restore.
+  if (r.status === 'failed' && r.error.code === 'archived') {
+    await query(`update task set state = 'queued', started_at = null where id = $1 and state = 'running'`, [task.id]);
+    return 'stop';
+  }
 
   if (r.status === 'failed' && STOP_AND_ASK.includes(r.error.code)) {
     const code = r.error.code;

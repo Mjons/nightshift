@@ -1,5 +1,6 @@
 // Request guards: local-only Host, CSRF header, session loading, and the login rate limit.
 import { findSession } from './sessions.js';
+import { moveOffArchived } from '../flow/companies.js';
 import { HttpError } from '../routes/http.js';
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
@@ -29,9 +30,15 @@ export function requireCsrfHeader(req, res, next) {
   next();
 }
 
-/** Loads the session (if any) onto req.session. Never rejects on its own. */
+/**
+ * Loads the session (if any) onto req.session. Never rejects on its own. A session whose company
+ * was archived (another tab did it) moves to another active company first (M.1), so no request
+ * ever works in an archived company.
+ */
 export async function loadSession(req, res, next) {
-  req.session = await findSession(req);
+  let session = await findSession(req);
+  if (session?.archived) session = await moveOffArchived(session);
+  req.session = session;
   next();
 }
 

@@ -17,7 +17,7 @@ import { now } from '../clock.js';
 import { logEvent, bus } from '../events/log.js';
 import { HttpError } from '../routes/http.js';
 import { simulateMode, testModeLocked } from './runs.js';
-import { getCompany } from './company.js';
+import { activeCompanies, getAccount, openingCompany } from './company.js';
 import { track } from './background.js';
 import { redact } from '../agents/runner.js';
 import { sdkEnv } from '../agents/worker.js';
@@ -72,16 +72,36 @@ async function loadCheckRunner() {
   return mod.runJob;
 }
 
-const running = new Map(); // companyId -> depth
+// The Claude connection is per computer (M.5): one check at a time for all companies, and every
+// active company shows "checking" while it runs.
+let running = null; // { companyId, depth } while a check runs
 
+/** True while a check runs. The connection is per computer, so the company does not matter. */
+// eslint-disable-next-line no-unused-vars
 export function checkRunning(companyId) {
-  return running.has(companyId);
+  return running !== null;
 }
 
 // Pages refetch State on any event kind for their company. A check is not an event of its own
 // until it ends, so this tells open pages to refetch and see "checking" without writing to the log.
 function announce(companyId) {
-  setImmediate(() => bus.emit('event', { company_id: companyId, kind: 'claude.checking' }));
+  activeCompanies()
+    .then((rows) => rows.map((r) => r.id))
+    .catch(() => [companyId])
+    .then((ids) => {
+      if (!ids.includes(companyId)) ids.push(companyId);
+      for (const id of ids) bus.emit('event', { company_id: id, kind: 'claude.checking' });
+    });
+}
+
+/**
+ * Stores one connection status for every active company (M.5), plus `companyId` itself.
+ * `sql` is an upsert with $1 = company id; `params` fill $2 onwards.
+ */
+export async function writeStatusEverywhere(companyId, sql, params) {
+  const ids = (await activeCompanies()).map((c) => c.id);
+  if (companyId && !ids.includes(companyId)) ids.push(companyId);
+  for (const id of ids) await query(sql, [id, ...params]);
 }
 
 /** A RunResult from the runner -> the status to store. */
@@ -113,8 +133,8 @@ export function statusFromResult(result, depth) {
  */
 export async function runCheck(company, { depth = 'light', memberId = null } = {}) {
   const d = depth === 'full' ? 'full' : 'light';
-  if (running.has(company.id)) throw new HttpError(409, 'busy', 'A check is already running. Wait a moment.');
-  running.set(company.id, d);
+  if (running) throw new HttpError(409, 'busy', 'A check is already running. Wait a moment.');
+  running = { companyId: company.id, depth: d };
   announce(company.id);
   try {
     const limit = d === 'full' ? FULL_TIMEOUT_MS : LIGHT_TIMEOUT_MS;
@@ -134,12 +154,14 @@ export async function runCheck(company, { depth = 'light', memberId = null } = {
     }
     const status = statusFromResult(result, d);
     const checkedAt = now();
-    await query(
+    // Per computer (M.5): the same status for every active company. The event (and a full
+    // check's cost) goes only on the company that ran it, so the cost is counted once.
+    await writeStatusEverywhere(company.id,
       `insert into claude_status (company_id, state, email, plan, source, depth, message, checked_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (company_id) do update set state = excluded.state, email = excluded.email, plan = excluded.plan,
          source = excluded.source, depth = excluded.depth, message = excluded.message, checked_at = excluded.checked_at`,
-      [company.id, status.state, status.email, status.plan, status.source, d, status.message, checkedAt]);
+      [status.state, status.email, status.plan, status.source, d, status.message, checkedAt]);
     const details = { state: status.state, depth: d, source: status.source };
     if (d === 'full') details.cost_usd = status.cost_usd;
     const u = status.usage || {};
@@ -157,7 +179,7 @@ export async function runCheck(company, { depth = 'light', memberId = null } = {
     });
     return { ...statusRow({ ...status, depth: d, checked_at: checkedAt }), cost_usd: status.cost_usd, answered: status.answered };
   } finally {
-    running.delete(company.id);
+    running = null;
     announce(company.id);
   }
 }
@@ -204,18 +226,33 @@ export async function claudeState(company) {
 }
 
 /**
- * The light check on server start: in the background, never blocking listen, skipped in test mode.
- * Returns the tracked promise (or null when skipped) so tests and shutdown can wait for it.
+ * The company a server-side check runs for (start-up): the last one used if active and not in
+ * test mode, else the oldest active company not in test mode. -> row or null (nothing to check:
+ * not set up yet, or every company is in test mode).
+ */
+async function checkCompany() {
+  const account = await getAccount();
+  if (!account) return null;
+  const opening = await openingCompany(account.id);
+  if (opening && !simulateMode(opening)) return opening;
+  return (await activeCompanies()).find((c) => !simulateMode(c)) || null;
+}
+
+/**
+ * The light check on server start: once for the computer (M.5), in the background, never
+ * blocking listen, skipped in test mode. Returns the tracked promise so tests and shutdown can
+ * wait for it.
  */
 export function startupCheck() {
   return track((async () => {
+    if (testModeLocked()) return;
     let company;
     try {
-      company = await getCompany();
+      company = await checkCompany();
     } catch {
       return; // not set up yet: nothing to check against
     }
-    if (simulateMode(company)) return;
+    if (!company) return;
     try {
       await runCheck(company, { depth: 'light' });
     } catch (err) {

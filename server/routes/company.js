@@ -1,5 +1,5 @@
-// The owner's company settings after setup: what it does, the red lines, web search and the
-// folder agents may read. The name and the template are set once, at setup.
+// The owner's settings for the current company after setup: its name, what it does, the red
+// lines, web search and the folder agents may read. The template is set once, when it is made.
 import { Router } from 'express';
 import { tx } from '../db/pool.js';
 import { parseCompanyPatch, updateCompany, companyShape } from '../flow/company-setup.js';

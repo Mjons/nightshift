@@ -24,6 +24,7 @@ const PLAIN = {
   sdk: 'Claude Code returned an error.',
   spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Try again.",
   retired: 'This agent is retired and does not run.',
+  archived: 'This company is archived, so nothing runs in it. Restore it to start work again.',
   not_available: 'Applicant review is only part of the High Signal sample, so this task was not run.',
 };
 
@@ -89,35 +90,39 @@ function failure(runId, code, message, simulated = false) {
  */
 async function readGate(companyId) {
   const { rows: [r] } = await query(
-    `select c.test_mode, s.state from company c left join claude_status s on s.company_id = c.id where c.id = $1`,
+    `select c.test_mode, c.archived_at, s.state from company c left join claude_status s on s.company_id = c.id where c.id = $1`,
     [companyId]);
-  return { simulate: simulateMode({ test_mode: r?.test_mode === true }), state: r?.state || null };
+  return {
+    simulate: simulateMode({ test_mode: r?.test_mode === true }),
+    state: r?.state || null,
+    archived: Boolean(r?.archived_at),
+  };
 }
 
 // A stored "not connected" can be stale: the owner may have signed in since. Before refusing, run
-// one free light check (at most every 15 s per company, so a busy queue does not hammer Claude Code).
+// one free light check (at most every 15 s, so a busy queue does not hammer Claude Code). The
+// connection is per computer (M.5), so the throttle is too.
 const RECHECK_MS = 15_000;
-const lastRecheck = new Map(); // companyId -> Date.now() of the last pre-run recheck
+let lastRecheck = 0; // Date.now() of the last pre-run recheck
 const BLOCKING = new Set(['not_signed_in', 'blocked']);
-/** Try again forgets the throttle, so a press right after signing in always re-checks. No id = all (tests). */
+/** Try again forgets the throttle, so a press right after signing in always re-checks. */
+// eslint-disable-next-line no-unused-vars
 export function resetRecheckThrottle(companyId) {
-  if (companyId) lastRecheck.delete(companyId);
-  else lastRecheck.clear();
+  lastRecheck = 0;
 }
 
 async function connectionGate(company) {
   let gate = await readGate(company.id);
-  if (gate.simulate || !BLOCKING.has(gate.state)) return gate;
-  const last = lastRecheck.get(company.id) || 0;
-  if (Date.now() - last < RECHECK_MS) return gate;
+  if (gate.archived || gate.simulate || !BLOCKING.has(gate.state)) return gate;
+  if (Date.now() - lastRecheck < RECHECK_MS) return gate;
   try {
     const { runCheck } = await import('./claude.js');
     await runCheck(company, { depth: 'light' });
-    lastRecheck.set(company.id, Date.now());
+    lastRecheck = Date.now();
   } catch (err) {
     // 409 busy: a check is already running; the stored status stands until it ends, unthrottled.
     if (err?.status !== 409) {
-      lastRecheck.set(company.id, Date.now());
+      lastRecheck = Date.now();
       console.error('[runs] pre-run check failed:', err?.message);
     }
   }
@@ -125,7 +130,10 @@ async function connectionGate(company) {
   return gate;
 }
 
-/** A real run just showed what the connection is. Store that, so the chip does not stay wrong. */
+/**
+ * A real run just showed what the connection is. Store that, so the chip does not stay wrong.
+ * Per computer (M.5): every active company gets it; the event goes on the company that ran.
+ */
 async function noteRunOutcome(companyId, outcome) {
   const { rows: [r] } = await query('select state from claude_status where company_id = $1', [companyId]);
   const prev = r?.state || null;
@@ -142,7 +150,8 @@ async function noteRunOutcome(companyId, outcome) {
     message = 'An agent run just worked on your Claude account.';
   }
   if (!next) return;
-  await query(
+  const { writeStatusEverywhere } = await import('./claude.js');
+  await writeStatusEverywhere(companyId,
     `insert into claude_status (company_id, state, depth, message, checked_at) values ($1, $2, 'light', $3, $4)
      on conflict (company_id) do update set state = excluded.state, message = excluded.message, checked_at = excluded.checked_at,
        depth = excluded.depth,
@@ -150,7 +159,7 @@ async function noteRunOutcome(companyId, outcome) {
        email = case when excluded.state = 'connected' then claude_status.email end,
        plan = case when excluded.state = 'connected' then claude_status.plan end,
        source = case when excluded.state = 'connected' then claude_status.source end`,
-    [companyId, next, message, now()]);
+    [next, message, now()]);
   await logEvent({ company_id: companyId, actor_type: 'system', kind: 'claude.checked', subject_type: 'company', subject_id: companyId,
     details: { state: next, depth: 'run', source: null } });
 }
@@ -192,10 +201,15 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
     return { status: 'failed', run_id: null, result: failure(null, error.code, error.message), error };
   }
   if (CHIEF_PURPOSES.has(purpose)) input = { ...chiefCompanyInput(company), ...input };
+  const gate = await connectionGate(company);
+  // M.3: an archived company does nothing. Refuse before anything is spent, logged or spawned.
+  if (gate.archived) {
+    const error = { code: 'archived', message: PLAIN.archived };
+    return { status: 'failed', run_id: null, result: failure(null, error.code, error.message), error };
+  }
   // K.2: the last check said there is no usable sign-in. Starting Claude Code would only fail the
   // same way (or worse, bill a key), so refuse without spawning. The queue stops and asks on these
   // codes exactly as it does when a run reports them. 'unknown' and 'error' do not block.
-  const gate = await connectionGate(company);
   if (!gate.simulate && (gate.state === 'not_signed_in' || gate.state === 'blocked')) {
     const code = gate.state === 'blocked' ? 'api_key_refused' : 'auth';
     const error = { code, message: PLAIN[code] };

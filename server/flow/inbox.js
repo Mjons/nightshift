@@ -122,9 +122,10 @@ async function resolveDraft(client, { companyId, memberId, item, action, edited_
   return null;
 }
 
-async function resolveSpendCap(client, { companyId, memberId, action }) {
+async function resolveSpendCap(client, { companyId, memberId, item, action }) {
   if (action === 'wait') return null;
-  await raiseCap(client, { companyId, memberId });
+  // An item the total cap opened raises the total of all companies (M.4).
+  await raiseCap(client, { companyId, memberId, scope: item.body?.scope === 'total' ? 'total' : null });
   return () => kickQueue(companyId);
 }
 

@@ -11,7 +11,7 @@ import { config } from '../config.js';
 import { adminPool } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
 import { now as clockNow } from '../clock.js';
-import { usesSampleData } from '../flow/company.js';
+import { usesSampleData, isArchived } from '../flow/company.js';
 
 export const SAMPLE_DB = 'highsignal_sample';
 const POOL_FILE = path.join(ROOT, 'sample', 'highsignal', 'applicants.pool.json');
@@ -57,6 +57,8 @@ export async function feedSample(company, opts = {}) {
   // Invented applicants are part of the High Signal sample only. Any other company never writes
   // to (or reads) the sample database.
   if (!(await usesSampleData(company))) return 0;
+  // M.3: an archived company does nothing.
+  if (await isArchived(company.id)) return 0;
   const perDay = Number(opts.perDay ?? config.sample_feed?.per_day ?? 0);
   if (!(perDay > 0)) return 0;
   const { db } = feedTarget(opts.database || SAMPLE_DB);

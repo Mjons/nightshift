@@ -6,7 +6,7 @@ import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
 import { now } from '../clock.js';
 import { kickQueue } from './queue.js';
-import { usesSampleData } from './company.js';
+import { usesSampleData, isArchived } from './company.js';
 
 const scrub = (s) => String(s ?? '').replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]+/gi, '[url]');
 
@@ -15,6 +15,8 @@ export async function pollStanding(company) {
   // Standing applicant briefs belong to the High Signal sample. Any other company never reads
   // the sample applications database, not even to find out there is nothing to do.
   if (!(await usesSampleData(company))) return 0;
+  // M.3: an archived company does nothing.
+  if (await isArchived(company.id)) return 0;
   const { rows: briefs } = await query(
     `select b.id, b.task_type_id, b.worker_agent_id, tt.key as type_key, tt.specialist_agent_id
        from brief b join task_type tt on tt.id = b.task_type_id
