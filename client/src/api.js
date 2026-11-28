@@ -75,6 +75,11 @@ export const api = {
 
   // Company setup (CONTRACTS.md C.1): any of { description, red_lines, web_search, workspace_dir }
   patchCompany: (fields) => request('PATCH', '/api/company', fields),
+
+  // Claude connection (CONTRACTS.md K.1 to K.3)
+  claudeCheck: (depth) => request('POST', '/api/claude/check', { depth }),
+  claudeConnect: () => request('POST', '/api/claude/connect'),
+  claudeTestMode: (on) => request('POST', '/api/claude/test-mode', { on }),
 };
 
 // Subscribes to /api/stream. Calls onChange(kinds) on every `change` event.

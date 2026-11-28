@@ -14,6 +14,7 @@ import Scoreboard from './components/Scoreboard.jsx';
 import Keyring from './components/Keyring.jsx';
 import LockedCard from './components/LockedCard.jsx';
 import DevClock from './components/DevClock.jsx';
+import { ClaudeChip, ClaudePanel } from './components/Claude.jsx';
 import { Moon, PersonDot } from './components/Node.jsx';
 import { setServerNow } from './time.js';
 import { reducedMotion } from './motion.js';
@@ -61,6 +62,19 @@ function visibleAgents(state, items) {
 }
 
 const GATE_STAGES = new Set(['setup', 'login']);
+const CLAUDE_AUTO_KEY = 'ns_claude_panel_auto';
+
+// sessionStorage can throw (private windows, storage off). Losing it only means the panel may open again.
+function sessionFlag(key, value) {
+  try {
+    if (value === undefined) return window.sessionStorage.getItem(key);
+    if (value === null) window.sessionStorage.removeItem(key);
+    else window.sessionStorage.setItem(key, value);
+  } catch {
+    /* ignore */
+  }
+  return null;
+}
 const LIVE_STAGES = new Set(['drafting', 'working']);
 
 export default function App() {
@@ -77,6 +91,10 @@ export default function App() {
   const [version, setVersion] = useState(0);
   const [landKey, setLandKey] = useState(0);
   const wide = useMedia(WIDE_QUERY);
+  const [claudeOpen, setClaudeOpen] = useState(false);
+  const [connectInfo, setConnectInfo] = useState(null);
+  const claudeChipRef = useRef(null);
+  const closeClaude = useCallback(() => setClaudeOpen(false), []);
 
   const chiefRef = useRef(null);
   const youRef = useRef(null);
@@ -174,6 +192,17 @@ export default function App() {
     });
   }, [state?.modules]);
 
+  // Not signed in or blocked (and not in test mode): the Claude panel opens by itself, once per session.
+  const claudeState = authed ? state?.claude?.state : null;
+  const claudeTest = Boolean(state?.claude?.test_mode);
+  useEffect(() => {
+    if (!claudeState || claudeTest) return;
+    if (claudeState !== 'not_signed_in' && claudeState !== 'blocked') return;
+    if (sessionFlag(CLAUDE_AUTO_KEY)) return;
+    sessionFlag(CLAUDE_AUTO_KEY, '1');
+    setClaudeOpen(true);
+  }, [claudeState, claudeTest]);
+
   // Leaving the review stage resets the "peek at inbox" toggle.
   useEffect(() => {
     if (stage !== 'brief_review') setInboxDuringReview(false);
@@ -267,6 +296,9 @@ export default function App() {
     setOpenItem(null);
     setViewBrief(null);
     setDrawer(null);
+    setClaudeOpen(false);
+    setConnectInfo(null);
+    sessionFlag(CLAUDE_AUTO_KEY, null);
     draftedRef.current = null;
     refresh();
   }
@@ -426,6 +458,28 @@ export default function App() {
       state={state}
       offline={offline}
       onClockMoved={refresh}
+      claude={
+        state.claude ? (
+          <ClaudeChip
+            claude={state.claude}
+            open={claudeOpen}
+            chipRef={claudeChipRef}
+            onToggle={() => setClaudeOpen((o) => !o)}
+          />
+        ) : null
+      }
+      claudePanel={
+        claudeOpen && state.claude ? (
+          <ClaudePanel
+            claude={state.claude}
+            onClose={closeClaude}
+            onChanged={refresh}
+            connectInfo={connectInfo}
+            setConnectInfo={setConnectInfo}
+            returnFocusRef={claudeChipRef}
+          />
+        ) : null
+      }
       tools={
         <>
           {showActivity && (
@@ -472,7 +526,7 @@ export default function App() {
   );
 }
 
-function Shell({ state, offline, tools, children, onClockMoved }) {
+function Shell({ state, offline, tools, children, onClockMoved, claude, claudePanel }) {
   return (
     <div className="app">
       <header className="topbar">
@@ -487,6 +541,7 @@ function Shell({ state, offline, tools, children, onClockMoved }) {
           {state.stage !== 'setup' && state.company?.name && <CompanyLine company={state.company} />}
         </div>
         <div className="topbar-right">
+          {claude}
           {state.simulate && (
             <span className="sim-banner mono" title="Agents are not really running. Results are scripted for testing.">
               Simulated
@@ -502,6 +557,7 @@ function Shell({ state, offline, tools, children, onClockMoved }) {
         <div className="auth-warning" role="note">{state.auth.warning}</div>
       )}
       {offline && <div className="offline-bar" role="alert">{offline} Retrying.</div>}
+      {claudePanel}
       {children}
     </div>
   );
