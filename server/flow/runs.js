@@ -7,7 +7,7 @@ import { checkSpend, recordCapHit } from './spend.js';
 
 export const AUTH_MESSAGE =
   'Nightshift could not sign in to Claude. Sign in to Claude Code on this machine ' +
-  '(open a terminal, run claude and log in), then press Retry.';
+  '(open a terminal, run claude and log in), then press Try again.';
 
 const PLAIN = {
   auth: AUTH_MESSAGE,
@@ -16,11 +16,11 @@ const PLAIN = {
   invalid_output: "The agent's answer did not have the right shape, so nothing was stored.",
   timeout: 'The run took too long and was stopped.',
   crashed: 'The agent stopped unexpectedly.',
-  rate_limit: 'Claude reported a usage limit. Nothing was switched to an API key. Wait a while, then press Retry.',
-  plan_limit: 'Your Claude plan hit its usage limit. Nothing was switched to an API key or paid extra usage. Wait for the limit to reset, then press Retry.',
-  api_key_refused: 'Claude Code tried to use an API key instead of your Claude plan login, so Nightshift stopped. Sign in to Claude Code with your Claude plan, then press Retry. To bill a key on purpose, set auth.mode to "api_key" in config/nightshift.config.json.',
+  rate_limit: 'Claude reported a usage limit. Nothing was switched to an API key. Wait a while, then press Try again.',
+  plan_limit: 'Your Claude plan hit its usage limit. Nothing was switched to an API key or paid extra usage. Wait for the limit to reset, then press Try again.',
+  api_key_refused: 'Claude Code tried to use an API key instead of your Claude plan login, so Nightshift stopped. Sign in to Claude Code with your Claude plan, then press Try again. To bill a key on purpose, set auth.mode to "api_key" in config/nightshift.config.json.',
   sdk: 'Claude Code returned an error.',
-  spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Retry.",
+  spend_cap: "Today's spend cap is reached. Raise it in Needs You, then press Try again.",
 };
 
 /**

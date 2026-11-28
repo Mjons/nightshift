@@ -295,7 +295,7 @@ Look (match exactly):
 - Things move from where they come from (a brief flies to Chief, a task dot travels the line between You and Chief). Motion 200 to 400 ms. Respect `prefers-reduced-motion`. Sound off.
 - Screens by stage: `setup` (name + password), `login`, then the map for everything else.
 - What appears when: text box asks for Chief's name (`name_chief`); Chief's question (`ask`); a "drafting" state (`drafting`); the brief card with five editable fields and one primary button "Confirm brief" (`brief_review`); the Needs You inbox once `modules.needs_you` is unlocked; task dots while `working`; draft pages open from the inbox; the locked card "Tomorrow: your Load Map" once `show_load_map_card`.
-- Draft page: headline, summary, the three rule checks (`shown` green, `not_shown` coral, `unclear` amber outline, with evidence), unverified claims, questions, web checks, sources. Primary button "Approve page". Secondary: "Edit", "Send back". Under the buttons, small: "This approves the draft, not the applicant. Nothing is sent to anyone."
+- Draft page: headline, summary, the three rule checks (`shown` green, `not_shown` neutral grey, `unclear` amber outline, with evidence), unverified claims, questions, web checks, sources. Primary button "Approve page". Secondary: "Edit", "Send back". Under the buttons, small: "This approves the draft, not the applicant. Nothing is sent to anyone."
 - Red lines are visible on the brief card (coral), read from `company.red_lines`.
 - A small mono counter shows today's spend against the cap. When `simulate` is true, a coral SIMULATED banner is always visible. When `auth.warning` is set, show it.
 - No markdown rendering and no `dangerouslySetInnerHTML`. All agent text is rendered as plain text.

@@ -169,11 +169,13 @@ export default function BriefCard({ brief, redLines, chiefName, chiefRef, emerge
       {confirmError && <p className="form-error" role="alert">{confirmError}</p>}
 
       {editable && (
-        <div className="card-actions">
-          <button type="button" className="btn btn-primary" onClick={confirm} disabled={confirming}>
-            {confirming ? 'Confirming' : 'Confirm brief'}
-          </button>
-          <span className="card-aside">Edit anything first. {chiefName || 'Chief'} starts once you confirm.</span>
+        <div className="brief-actions">
+          <div className="card-actions">
+            <button type="button" className="btn btn-primary" onClick={confirm} disabled={confirming}>
+              {confirming ? 'Confirming' : 'Confirm brief'}
+            </button>
+            <span className="card-aside">Edit anything first. {chiefName || 'Chief'} starts once you confirm.</span>
+          </div>
         </div>
       )}
     </section>

@@ -29,7 +29,7 @@ const AUTH_ERRORS = new Set([
 ]);
 
 export const AUTH_MESSAGE = 'Claude Code is not signed in on this computer, or the sign-in cannot be used. '
-  + 'Open the Claude Code panel in VS Code and sign in, or run "claude" in a terminal and type /login. Then retry.';
+  + 'Open the Claude Code panel in VS Code and sign in, or run "claude" in a terminal and type /login. Then press Try again.';
 
 // Credentials that would make Claude Code bill something other than the Claude plan login.
 // AGENTS.md: never switch to an API key on our own. These only pass through when the owner
@@ -251,7 +251,7 @@ export function mapOutcome(s) {
   const authHint = AUTH_ERRORS.has(s.assistantError) || s.authError;
   if (authHint) {
     return fail('auth', s.assistantError === 'billing_error' || s.assistantError === 'account_on_hold'
-      ? 'The Claude plan login cannot run agents right now (billing or account issue). Check your Claude account, then retry.'
+      ? 'The Claude plan login cannot run agents right now (billing or account issue). Check your Claude account, then press Try again.'
       : AUTH_MESSAGE);
   }
   if (s.assistantError === 'rate_limit') return fail('rate_limit', 'Claude usage limit reached for now. Try again later.');

@@ -292,7 +292,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
       {open && mode === 'send_back' && (
         <div className="send-back">
           <label className="field-label mono" htmlFor="sb-note">What should change?</label>
-          <Grow id="sb-note" value={note} onChange={setNote} placeholder="A short note for the agent" maxLength={1000} autoFocus />
+          <Grow id="sb-note" value={note} onChange={setNote} placeholder="A short note on what was off" maxLength={1000} autoFocus />
         </div>
       )}
 
@@ -321,7 +321,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
           </div>
           <p className="fine-print">
             {mode === 'send_back'
-              ? 'The draft goes back to the agent. Nothing is sent to anyone.'
+              ? 'Your note is logged with the draft. Redrafting is not built yet. Nothing is sent to anyone.'
               : 'This approves the draft, not the applicant. Nothing is sent to anyone.'}
           </p>
         </div>

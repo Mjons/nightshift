@@ -606,10 +606,11 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .rule-note { margin-top: 4px; font-size: 13px; color: var(--muted); white-space: pre-wrap; }
 .status-pill { padding: 2px 9px; border-radius: 999px; font-size: 10.5px; border: 1px solid transparent; }
 .status-pill.status-shown { background: rgba(98, 230, 164, 0.15); color: var(--green); border-color: rgba(98, 230, 164, 0.5); }
-.status-pill.status-not_shown { background: rgba(255, 122, 107, 0.13); color: var(--coral); border-color: rgba(255, 122, 107, 0.5); }
+/* Neutral on purpose: "not shown" is a fact about the application, not a verdict on the person. */
+.status-pill.status-not_shown { background: transparent; color: var(--muted); border-color: var(--muted); }
 .status-pill.status-unclear { background: transparent; color: var(--amber); border-color: var(--amber); }
 .rule.status-shown { border-left: 3px solid var(--green); }
-.rule.status-not_shown { border-left: 3px solid var(--coral); }
+.rule.status-not_shown { border-left: 3px solid var(--faint); }
 .rule.status-unclear { border-left: 3px dashed var(--amber); }
 .plain-list { display: flex; flex-direction: column; gap: 5px; }
 .plain-list li { position: relative; padding-left: 14px; font-size: 14px; overflow-wrap: anywhere; }
@@ -618,6 +619,17 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .web-query { color: var(--blue); font-size: 11px; text-transform: none; letter-spacing: 0.02em; overflow-wrap: anywhere; }
 .web-finding { font-size: 14px; margin-top: 2px; overflow-wrap: anywhere; }
 .draft-actions {
+  position: sticky;
+  bottom: -28px;
+  margin: 22px calc(-1 * var(--pad)) calc(-1 * var(--pad));
+  padding: 4px var(--pad) 18px;
+  background: linear-gradient(180deg, rgba(14, 21, 40, 0.92), var(--panel) 30%);
+  border-top: 1px solid var(--hair);
+  border-radius: 0 0 var(--radius) var(--radius);
+  backdrop-filter: blur(6px);
+}
+/* Same idea for the brief: the one primary button stays in view however long the brief is. */
+.brief-actions {
   position: sticky;
   bottom: -28px;
   margin: 22px calc(-1 * var(--pad)) calc(-1 * var(--pad));

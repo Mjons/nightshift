@@ -55,10 +55,14 @@ function buildClient() {
 let stopping = false;
 // True when this process started the database, so a failed start can put it back as it was.
 let startedDb = false;
+// Set once the web server is listening, so Ctrl+C can close it before the database goes away.
+let appServer = null;
+let stopApp = null;
 async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
   console.log(`\n${signal} received. Stopping Nightshift...`);
+  if (appServer && stopApp) await stopApp(appServer).catch(() => {});
   try {
     // Only stop a cluster we own. A .env pointing at another Postgres is left alone.
     if (hasCluster()) await stopDb({ quiet: false });
@@ -103,9 +107,9 @@ async function main() {
       [
         '',
         bar,
-        'WARNING: ANTHROPIC_API_KEY is set in this terminal or in .env.',
-        'Agent runs will be billed to that API key, NOT to your Claude plan login.',
-        'To use your Claude plan instead, remove ANTHROPIC_API_KEY and restart.',
+        'NOTE: ANTHROPIC_API_KEY is set in this terminal or in .env.',
+        'Nightshift ignores it. Agent runs use your Claude plan login only, and stop and ask',
+        'if the plan hits its limit. Remove the variable so nothing else bills it.',
         bar,
         '',
       ].join('\n'),
@@ -115,9 +119,11 @@ async function main() {
     console.warn('SIMULATE MODE is on (NIGHTSHIFT_SIMULATE=1 in .env). Agent runs are fake and labelled SIMULATED.');
   }
 
-  // server/index.js starts listening when imported and reads PORT from the environment.
-  await import('../server/index.js');
-  console.log(`Nightshift is running at http://127.0.0.1:${process.env.PORT}`);
+  // server/index.js only listens by itself when it is the entry script, so call start() here.
+  // start() prints the address once the port is really open.
+  const mod = await import('../server/index.js');
+  appServer = await mod.start();
+  stopApp = mod.stop;
   console.log('Press Ctrl+C to stop.');
 }
 
