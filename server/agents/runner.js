@@ -18,8 +18,18 @@ const DEFAULT_TIMEOUT_MS = 240_000;
 // before it is killed outright.
 const STOP_GRACE_MS = 2_000;
 
-/** Variables the worker must never see. The worker removes SAMPLE_DATABASE_URL itself for Claude Code. */
-export const PARENT_ONLY_ENV = Object.freeze(['DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET']);
+/**
+ * Variables the worker must never see. The worker removes SAMPLE_DATABASE_URL itself for Claude Code.
+ * KEYRING_KEY and SAMPLE_STATUS_URL are the Keyring's: only the server performs actions (decision 23),
+ * so an agent process has no use for the key that unlocks grants or the status-only login.
+ */
+export const PARENT_ONLY_ENV = Object.freeze(['DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL']);
+
+/** K.1: a job's own `simulate` wins; without it (old callers, tests) the environment decides. */
+export function simulatedFor(job, env = process.env) {
+  if (job && typeof job.simulate === 'boolean') return job.simulate;
+  return env.NIGHTSHIFT_SIMULATE === '1';
+}
 
 /**
  * The worker's environment: a copy of ours minus the Nightshift database and session secrets.
@@ -129,7 +139,9 @@ export async function runJob(job, { onEvent } = {}) {
   const j = { ...(job || {}) };
   if (!j.run_id) j.run_id = randomUUID();
   const run_id = j.run_id;
-  const simulated = process.env.NIGHTSHIFT_SIMULATE === '1';
+  // K.1: the job says whether this run is faked. Old callers and tests that send no field fall
+  // back to the environment variable. A connection check is always real.
+  const simulated = j.purpose === 'claude_check' ? false : simulatedFor(j);
   const timeoutMs = Number.isFinite(j.timeout_ms) && j.timeout_ms > 0 ? j.timeout_ms : DEFAULT_TIMEOUT_MS;
   const seenTools = [];
 

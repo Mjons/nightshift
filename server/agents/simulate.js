@@ -1,4 +1,5 @@
-// Simulate mode (NIGHTSHIFT_SIMULATE=1). No model is called. The run still goes through the real
+// Simulate mode (test mode: NIGHTSHIFT_SIMULATE=1 or the owner's switch, carried as job.simulate).
+// No model is called. The run still goes through the real
 // gate with the real policy, and reads the applicant through the real read-only DB handler, so
 // the permission path and the data path are exercised exactly as in a real run. Everything it
 // writes is marked [SIMULATED] so it can never be mistaken for a real draft.

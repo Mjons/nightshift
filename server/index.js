@@ -7,6 +7,7 @@ import { recover } from './flow/recovery.js';
 import { settled } from './flow/background.js';
 import { closeStreams } from './sse.js';
 import { startTicker, stopTicker } from './guide/ticker.js';
+import { startupCheck } from './flow/claude.js';
 
 const HOST = '127.0.0.1';
 
@@ -21,6 +22,9 @@ export async function start({ port = process.env.PORT || 4747 } = {}) {
   // The guide engine and daily jobs run on a ticker once the server is up.
   startTicker();
   console.log(`Nightshift is running at http://${HOST}:${actual}`);
+  // K.2: is Claude Code signed in? Free, in the background, after listening so it never delays
+  // the page; skipped in test mode. Errors are logged inside without secrets.
+  startupCheck();
   return server;
 }
 

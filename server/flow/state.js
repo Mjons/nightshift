@@ -8,6 +8,7 @@ import { simulateMode } from './runs.js';
 import { ACTIVE_STATES } from './brief.js';
 import { phase1State } from './phase1-state.js';
 import { companyShape } from './company-setup.js';
+import { claudeState } from './claude.js';
 
 /** -> { stage, activeBrief } for a company and the request's session (or null). */
 export async function computeStage(companyId, session) {
@@ -55,7 +56,7 @@ export async function buildState(rawSession) {
   // A session from another company (not possible in Phase 0, but cheap to rule out) counts as none.
   const session = rawSession && rawSession.company_id === company.id ? rawSession : null;
   const { stage, activeBrief } = await computeStage(company.id, session);
-  const simulate = simulateMode();
+  const simulate = simulateMode(company);
   if (!session) return { stage, simulate, company: { name: company.name } };
 
   const cid = company.id;
@@ -99,6 +100,7 @@ export async function buildState(rawSession) {
     chat_pending: chatPending(cid),
     spend,
     auth: authInfo(keySource.rows[0]?.s),
+    claude: await claudeState(company),
   };
   // Phase 1 slices (day, offer, Load Map, agents, Keyring, score, boss) and every module's status.
   return { ...base, ...(await phase1State(company, session, base)) };

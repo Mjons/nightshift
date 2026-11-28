@@ -2,7 +2,7 @@
 // { type: 'started' }, { type: 'tool', ... } events and exactly one { type: 'result' }.
 //
 // Real runs use the Claude Agent SDK with the options from CONTRACTS 5.6 and P1.3. Simulate runs
-// (NIGHTSHIFT_SIMULATE=1) skip the SDK but use the same gate, policy, DB handlers and action
+// (test mode: job.simulate, or NIGHTSHIFT_SIMULATE=1 for jobs without the field) skip the SDK but use the same gate, policy, DB handlers and action
 // handler. Whatever happens, this process sends a result before it exits.
 // At copilot and up an applicant reviewer may also send { type: 'action', action, params } when
 // it ASKS for an outward action. The server performs it later; this process never does.
@@ -24,8 +24,16 @@ const DEFAULT_BUDGET_USD = 1.5;
 const DEFAULT_TURNS = { chief_brief: 4, chief_chat: 4, chief_loadmap: 4, applicant_review: 14, general_draft: 12 };
 const PURPOSES = new Set(['chief_brief', 'chief_chat', 'chief_loadmap', 'applicant_review', 'general_draft']);
 
-// Never passed to Claude Code. The runner already removed the first three from this process.
-const SDK_ENV_DROP = new Set(['SAMPLE_DATABASE_URL', 'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET']);
+/** K.1: the job's `simulate` wins; the env var is only the fallback for jobs without the field. */
+export function simulatedFor(job, env = process.env) {
+  if (job && typeof job.simulate === 'boolean') return job.simulate;
+  return env.NIGHTSHIFT_SIMULATE === '1';
+}
+
+// Never passed to Claude Code. The runner already removed all but the first from this process.
+const SDK_ENV_DROP = new Set([
+  'SAMPLE_DATABASE_URL', 'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL',
+]);
 
 // SDKAssistantMessageError values that mean the login or account is the problem.
 const AUTH_ERRORS = new Set([
@@ -427,8 +435,10 @@ async function runSim(job, ctx) {
  * Exported so tests can drive it without a fork.
  */
 export async function executeJob(job, send, { abortController = new AbortController() } = {}) {
+  // A connection check is not an agent run: no gate, no policy, no tools, never simulated.
+  if (job && job.purpose === 'claude_check') return executeCheck(job, send, { abortController });
   const t0 = Date.now();
-  const simulated = process.env.NIGHTSHIFT_SIMULATE === '1';
+  const simulated = simulatedFor(job);
   const toolCalls = [];
   const actions = [];
   const onTool = (evt) => {
@@ -475,6 +485,38 @@ export async function executeJob(job, send, { abortController = new AbortControl
   };
 }
 
+/**
+ * K.2: a connection check, in this forked process like any run, with the same environment
+ * filtering and API key refusal (claude-check.js). Returns a RunResult whose `structured` is
+ * { state, email, plan, source, message, answered }.
+ */
+async function executeCheck(job, send, { abortController }) {
+  const t0 = Date.now();
+  let out;
+  try {
+    try { send({ type: 'started' }); } catch { /* parent gone */ }
+    const sdk = await import('@anthropic-ai/claude-agent-sdk');
+    const { config } = await import('../config.js');
+    const { runClaudeCheck } = await import('./claude-check.js');
+    const allowApiKey = config.auth?.mode === 'api_key';
+    out = await runClaudeCheck(job, {
+      sdk, env: sdkEnv(process.env, { allowApiKey }), allowApiKey, signal: abortController.signal,
+    });
+  } catch (err) {
+    out = {
+      ok: false, structured: null, usage: zeroUsage(), api_key_source: null,
+      error: { code: 'crashed', message: String((err && err.message) || err).slice(0, 400) },
+    };
+  }
+  const usage = { ...zeroUsage(), ...(out.usage || {}) };
+  if (!usage.duration_ms) usage.duration_ms = Date.now() - t0;
+  return {
+    ok: out.ok === true, run_id: job.run_id, simulated: false,
+    structured: out.ok ? out.structured : null, text: '', error: out.ok ? null : out.error,
+    usage, tool_calls: [], actions: [], api_key_source: out.api_key_source ?? null,
+  };
+}
+
 // ---- Process entry point (only when forked by the runner) ----
 
 function isMain() {
@@ -507,7 +549,7 @@ if (isMain() && typeof process.send === 'function') {
 
   const crash = (err) => {
     sendResult({
-      ok: false, run_id: null, simulated: process.env.NIGHTSHIFT_SIMULATE === '1', structured: null, text: '',
+      ok: false, run_id: null, simulated: false, structured: null, text: '',
       error: { code: 'crashed', message: `The agent process hit an unexpected error: ${String((err && err.message) || err).slice(0, 300)}` },
       usage: zeroUsage(), tool_calls: [], actions: [], api_key_source: null,
     });

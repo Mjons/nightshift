@@ -171,93 +171,48 @@ async function checkClaudeLogin(keyOk) {
   const bad = process.env.NIGHTSHIFT_SIMULATE === '1' ? 'WARN' : 'FAIL';
 
   let sdk;
+  let check;
+  let sdkEnv;
   try {
     sdk = await import('@anthropic-ai/claude-agent-sdk');
+    check = await import('../server/agents/claude-check.js');
+    ({ sdkEnv } = await import('../server/agents/worker.js'));
   } catch (err) {
     line('FAIL', 'Claude Agent SDK', `could not load: ${redact(err.message)}. Run npm install.`);
     return;
   }
 
-  // Claude Code gets our environment minus every database URL and secret.
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    const K = k.toUpperCase();
-    if (v === undefined || K.endsWith('DATABASE_URL') || K === 'SESSION_SECRET' || K.startsWith('PG')) continue;
-    // Plan login only, unless the owner switched API key mode on. Never test with a key by accident.
-    if (!keyMode && (K === 'ANTHROPIC_API_KEY' || K === 'ANTHROPIC_AUTH_TOKEN' || K.startsWith('CLAUDE_CODE_USE_'))) continue;
-    env[k] = v;
-  }
+  // The app's full check (CONTRACTS K.2), so the doctor and the app's Claude panel agree:
+  // the same environment filtering (no database URLs or secrets, and no API key unless the owner
+  // switched API key mode on), the same refusal of a key before anything is billed, the same tiny
+  // Haiku question. The doctor runs it in this process instead of a forked worker.
+  const env = sdkEnv(process.env, { allowApiKey: keyMode });
   env.CLAUDE_AGENT_SDK_CLIENT_APP = 'nightshift-doctor/0.0.1';
+  const r = await check.runClaudeCheck({ depth: 'full' }, { sdk, env, allowApiKey: keyMode });
+  const c = r.structured;
+  const source = c.source && c.source !== 'none' ? ` Credential: ${c.source}.` : '';
+  const cost = `Estimated cost $${(Number(c.cost_usd) || 0).toFixed(4)}.`;
 
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 60_000);
-  let keyRefused = false;
-  let keySource = null;
-  let assistantError = null;
-  let result = null;
-  let thrown = null;
-  try {
-    const q = sdk.query({
-      prompt: 'Reply with the single word: ready',
-      options: {
-        model: 'claude-haiku-5-5',
-        tools: [],
-        maxTurns: 1,
-        settingSources: [],
-        persistSession: false,
-        permissionMode: 'dontAsk',
-        cwd: os.tmpdir(),
-        env,
-        abortController: ac,
-        stderr: () => {},
-      },
-    });
-    for await (const m of q) {
-      if (m.type === 'system' && m.subtype === 'init') {
-        keySource = m.apiKeySource ?? null;
-        // Init comes before the first model request. If Claude Code found an API key anyway
-        // (for example a Console login), stop before anything is billed to it.
-        if (!keyMode && keySource && keySource !== 'oauth' && keySource !== 'none') {
-          keyRefused = true;
-          ac.abort();
-          break;
-        }
-      } else if (m.type === 'assistant' && m.error) assistantError = m.error;
-      else if (m.type === 'result') result = m;
-    }
-  } catch (err) {
-    thrown = err;
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const source = keySource ? ` Credential: ${keySource}.` : '';
-  if (keyRefused) {
-    line(bad, 'Claude login', `Claude Code on this machine is signed in with an API key (${keySource}), not a Claude plan. `
+  if (c.state === 'blocked') {
+    line(bad, 'Claude login', `Claude Code on this machine offered an API key (${c.source}), not a Claude plan. `
       + 'The test call was stopped before it ran. Sign in with your Claude plan (run "claude", then /login), '
       + 'or set auth.mode to "api_key" in config/nightshift.config.json if you want runs billed to the key.');
     return;
   }
-  if (ac.signal.aborted && !result) {
-    line(bad, 'Claude login', `no answer within 60 s.${source} Check your internet connection. ${SIGN_IN}`);
+  if (c.state === 'not_signed_in') {
+    line(bad, 'Claude login', `not signed in or the sign-in cannot be used.${source} ${SIGN_IN}`);
     return;
   }
-  const answered = result && result.subtype === 'success' && !result.is_error;
-  if (!answered) {
-    const why = assistantError || (result && (result.result || (result.errors || []).join('; '))) || (thrown && thrown.message) || 'no answer';
-    const auth = /auth|login|oauth|credential|billing|401/i.test(String(why)) || keySource === 'none';
-    line(bad, 'Claude login', auth
-      ? `not signed in or the sign-in cannot be used (${redact(why)}).${source} ${SIGN_IN}`
-      : `the test call failed: ${redact(why)}.${source}`);
+  if (c.state === 'connected' && c.answered) {
+    line('OK', 'Claude login', `answered using ${c.source === 'oauth' ? 'your Claude plan login (oauth)' : `credential "${c.source}"`}`
+      + `${c.email ? ` as ${c.email}` : ''}. ${cost}`);
     return;
   }
-  const cost = Number(result.total_cost_usd) || 0;
-  const reply = String(result.result || '').trim().slice(0, 40);
-  if (keySource === 'oauth') {
-    line('OK', 'Claude login', `answered "${reply}" using your Claude plan login (oauth). Estimated cost $${cost.toFixed(4)}.`);
-  } else {
-    line('WARN', 'Claude login', `answered "${reply}", but with credential "${keySource}", not the Claude plan login (oauth). Estimated cost $${cost.toFixed(4)}.`);
+  if (c.answered) {
+    line('WARN', 'Claude login', `answered, but ${redact(c.message)}${source} ${cost}`);
+    return;
   }
+  line(bad, 'Claude login', `the test call failed: ${redact(c.message)}${source}`);
 }
 
 async function main() {

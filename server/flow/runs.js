@@ -7,8 +7,8 @@ import { logEvent } from '../events/log.js';
 import { checkSpend, recordCapHit } from './spend.js';
 
 export const AUTH_MESSAGE =
-  'Nightshift could not sign in to Claude. Sign in to Claude Code on this machine ' +
-  '(open a terminal, run claude and log in), then press Try again.';
+  'Nightshift could not sign in to Claude. Sign in to Claude Code on this machine: click "Claude" ' +
+  'at the top of the page and press Connect, then press Try again.';
 
 const PLAIN = {
   auth: AUTH_MESSAGE,
@@ -67,10 +67,30 @@ async function loadRunner() {
   return mod.runJob;
 }
 
-export const simulateMode = () => process.env.NIGHTSHIFT_SIMULATE === '1';
+/** True when .env forces test mode on. Then the owner cannot switch it off in the app (K.1). */
+export const testModeLocked = () => process.env.NIGHTSHIFT_SIMULATE === '1';
 
-function failure(runId, code, message) {
-  return { ok: false, run_id: runId, simulated: simulateMode(), structured: null, text: '', error: { code, message }, usage: null, tool_calls: [], api_key_source: null };
+/**
+ * Effective test mode (K.1): forced by NIGHTSHIFT_SIMULATE=1 in the environment, or switched on
+ * by the owner (company.test_mode). Pass the company row; without one only the env var counts.
+ */
+export function simulateMode(company) {
+  return testModeLocked() || company?.test_mode === true;
+}
+
+function failure(runId, code, message, simulated = false) {
+  return { ok: false, run_id: runId, simulated, structured: null, text: '', error: { code, message }, usage: null, tool_calls: [], api_key_source: null };
+}
+
+/**
+ * Test mode and the last connection check, read fresh: the company object a caller hands in can
+ * be older than the owner's last switch or check (the ticker keeps one around).
+ */
+async function connectionGate(companyId) {
+  const { rows: [r] } = await query(
+    `select c.test_mode, s.state from company c left join claude_status s on s.company_id = c.id where c.id = $1`,
+    [companyId]);
+  return { simulate: simulateMode({ test_mode: r?.test_mode === true }), state: r?.state || null };
 }
 
 function usageColumns(usage) {
@@ -110,6 +130,15 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
     return { status: 'failed', run_id: null, result: failure(null, error.code, error.message), error };
   }
   if (CHIEF_PURPOSES.has(purpose)) input = { ...chiefCompanyInput(company), ...input };
+  // K.2: the last check said there is no usable sign-in. Starting Claude Code would only fail the
+  // same way (or worse, bill a key), so refuse without spawning. The queue stops and asks on these
+  // codes exactly as it does when a run reports them. 'unknown' and 'error' do not block.
+  const gate = await connectionGate(company.id);
+  if (!gate.simulate && (gate.state === 'not_signed_in' || gate.state === 'blocked')) {
+    const code = gate.state === 'blocked' ? 'api_key_refused' : 'auth';
+    const error = { code, message: PLAIN[code] };
+    return { status: 'failed', run_id: null, result: failure(null, code, error.message), error };
+  }
   const check = await checkSpend(company, agent);
   if (check.blocked) {
     await recordCapHit({ company, agent, check, taskId });
@@ -124,6 +153,9 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
     purpose,
     rung,
     input,
+    // The worker fakes the run when this is true (K.1). It decides from the job, not from its
+    // own environment, so the owner's switch in the app reaches it.
+    simulate: gate.simulate,
     max_budget_usd: check.max_budget_usd,
     max_turns: maxTurns,
     timeout_ms: timeoutMs,
@@ -134,7 +166,7 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
   };
 
   await query(`update agent set status = 'running' where id = $1`, [agent.id]);
-  await logEvent({ ...base, kind: 'agent.run.started', details: { run_id: runId, purpose, rung, simulated: simulateMode() } });
+  await logEvent({ ...base, kind: 'agent.run.started', details: { run_id: runId, purpose, rung, simulated: gate.simulate } });
 
   // Tool events arrive while the run is going. Chain them so they land in the order they happened.
   let toolLog = Promise.resolve();
@@ -158,9 +190,9 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
   } catch (err) {
     // runJob promises not to throw for agent failures, so this is a bug or a missing module.
     console.error('[runs] runner threw:', err?.message);
-    result = failure(runId, 'crashed', 'The agent runner stopped unexpectedly.');
+    result = failure(runId, 'crashed', 'The agent runner stopped unexpectedly.', gate.simulate);
   }
-  if (!result || typeof result !== 'object') result = failure(runId, 'crashed', 'The agent runner returned nothing.');
+  if (!result || typeof result !== 'object') result = failure(runId, 'crashed', 'The agent runner returned nothing.', gate.simulate);
   await toolLog;
   // Fallback: a runner that only reports tool calls at the end still leaves them on the record.
   if (toolEvents === 0 && Array.isArray(result.tool_calls)) {
