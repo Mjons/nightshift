@@ -195,3 +195,27 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **Try again works after signing in.** A stored "not connected" or "blocked" is re-checked (free light check, at most every 15 seconds) before a run is refused. Before, Try again kept failing on the old status until the owner pressed Check again. Pressing Try again clears the 15-second wait, so a press right after signing in always re-checks.
 - **Real runs update the chip.** A run that fails to sign in marks Claude "not connected"; a run that works marks it "connected".
 - `ANTHROPIC_BASE_URL` is no longer passed to Claude Code, so it cannot be pointed at another server past the plan login.
+
+## Phase 1.3: Companies (2026-11-28)
+
+### 40. Several companies, switched from the profile picture menu
+- The owner signs in once (`owner_account`, the one table above companies). The session holds the current company; every per-company table and route is unchanged.
+- The profile picture menu (top right) lists companies with their Needs You counts, switches, makes a new company (the setup form) and opens Manage companies (rename, archive, restore). Sign out moved there.
+- A new company is created exactly as a fresh install has it after setup for its template.
+- Only one High Signal company: they would share the one sample database.
+- Archiving hides a company and stops new work in it. Nothing is deleted (the log is append-only).
+- Every active company keeps running in the background; switching only changes what the owner sees.
+
+### 41. Spend across companies
+- Each company keeps its $10/day cap. All companies together have a $10/day total (`spend.total_daily_cap_usd`). Checks run agent, then company, then total.
+- Raising a company's cap also lifts the total by the same amount, so a one-company install is not stuck behind the total after a raise.
+- Raising the total in one company resolves the total-cap items in every other company and restarts their queues; the total is raised once.
+- Archived companies' spend still counts toward today's total.
+
+### 42. Claude connection and test mode
+- The Claude sign-in is per computer: a check or a run outcome updates every active company, and one check runs at a time. The start-up check runs once.
+- Test mode stays per company. A new company starts with it off (unless `.env` locks it on).
+
+### 43. Smaller choices
+- The avatar's dot refreshes on any event in the current company, when the tab regains focus and when the menu opens. Other companies' events do not reach this company's live stream.
+- Archive and restore of a company already in that state succeed and do nothing.
