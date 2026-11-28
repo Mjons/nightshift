@@ -27,9 +27,13 @@
 //   MOCK_AUTH_WARNING=1     show the API key warning
 //   MOCK_PHASE0=1           serve Phase 0 State only (no Phase 1 keys), to check the fallbacks
 //   MOCK_DEV_CLOCK=0        hide the dev clock (State dev_clock false, /api/dev/clock 404)
+//   MOCK_CLAUDE=connected   the Claude connection (CONTRACTS.md K.4): connected | not_signed_in | blocked |
+//                           error | unknown | test_mode | locked. Default: locked when simulating (like
+//                           NIGHTSHIFT_SIMULATE=1 in .env), else connected. Test mode drives `simulate`.
+//   MOCK_WIN=1              POST /api/claude/connect says it opened the sign-in window (opened: true)
 //
 // The same switches work at runtime without a restart:
-//   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0
+//   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0&claude=not_signed_in&win=1
 // A scenario seeds the session too: GET /__mock/go?start=p1-day3 sets the cookie and redirects to /.
 // Requests are logged to stdout so the client's calls can be checked against the contract.
 
@@ -233,6 +237,7 @@ function reset(opts = {}) {
     warning: opts.warning ?? process.env.MOCK_AUTH_WARNING === '1',
     phase0: opts.phase0 ?? process.env.MOCK_PHASE0 === '1',
     devClock: opts.devClock ?? process.env.MOCK_DEV_CLOCK !== '0',
+    win: opts.win ?? process.env.MOCK_WIN === '1',
   };
   const worker = { id: 'agent-worker', name: 'Applicant Reader', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
   const drafter = { id: 'agent-drafter', name: 'Drafter', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
@@ -289,8 +294,74 @@ function reset(opts = {}) {
       poolIndex: 0,
     },
   };
+  db.claude = claudeScenario(opts.claude || process.env.MOCK_CLAUDE || (flags.simulate ? 'locked' : 'connected'));
   const start = opts.start || process.env.MOCK_START || 'setup';
   seed(start);
+}
+
+// ---------- Claude connection (CONTRACTS.md K.1 to K.4) ----------
+const CLAUDE_EMAIL = 'michael@example.com';
+const CLAUDE_EXE = '"C:\\projects\\nightshift\\node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe"';
+const CLAUDE_STEPS = [
+  'In the Claude Code window, type /login and press Enter.',
+  'Choose your Claude account (the one you chat with), not Anthropic Console.',
+  'Finish signing in on the browser page that opens.',
+  'Back in the Claude Code window, type /exit and press Enter.',
+  'Come back here and press Check again.',
+];
+const STATUS = {
+  connected: () => ({ state: 'connected', email: CLAUDE_EMAIL, plan: 'Max', source: 'oauth', message: null }),
+  not_signed_in: () => ({ state: 'not_signed_in', email: null, plan: null, source: 'none', message: 'Claude Code on this computer is not signed in to a Claude account.' }),
+  blocked: () => ({
+    state: 'blocked', email: null, plan: null, source: 'ANTHROPIC_API_KEY',
+    message: 'An API key (ANTHROPIC_API_KEY) is set on this computer. Nightshift stopped before using it, so nothing was billed to it.',
+  }),
+  error: () => ({ state: 'error', email: null, plan: null, source: null, message: 'Claude Code did not answer within 30 seconds.' }),
+  unknown: () => ({ state: 'unknown', email: null, plan: null, source: null, message: null }),
+};
+function claudeScenario(name) {
+  const testMode = name === 'test_mode' || name === 'locked';
+  const base = name === 'test_mode' ? 'connected' : name === 'locked' ? 'unknown' : STATUS[name] ? name : 'connected';
+  // checked_at 'seeded' becomes "four minutes ago" on the mock's own clock (seeded scenarios move it).
+  const status = { ...STATUS[base](), depth: 'light', checked_at: base === 'unknown' ? null : 'seeded', cost_usd: null };
+  return {
+    scenario: name,
+    status,
+    checking: false,
+    testMode,
+    locked: name === 'locked',
+    // A not-signed-in owner who presses Connect is treated as signed in by the next check.
+    signedIn: base !== 'not_signed_in',
+  };
+}
+function isSim() {
+  return Boolean(db?.claude?.testMode);
+}
+function claudeState() {
+  const c = db.claude;
+  const s = c.status;
+  return {
+    state: c.checking ? 'checking' : c.testMode ? 'test_mode' : s.state,
+    email: s.email, plan: s.plan, source: s.source, message: s.message, depth: s.depth,
+    checked_at: s.checked_at === 'seeded' ? new Date(nowMs() - 4 * 60000).toISOString() : s.checked_at,
+    cost_usd: s.cost_usd, // beyond K.4: the cost of the last full check, for the result line
+    test_mode: c.testMode, test_mode_locked: c.locked,
+  };
+}
+function runClaudeCheck(depth) {
+  const c = db.claude;
+  c.checking = true;
+  emit('claude.checking');
+  later(1000, () => {
+    c.checking = false;
+    let next;
+    if (c.status.state === 'blocked') next = STATUS.blocked();
+    else if (!c.signedIn) next = STATUS.not_signed_in();
+    else next = STATUS.connected();
+    const cost = depth === 'full' && next.state === 'connected' ? 0.0004 : null;
+    c.status = { ...next, depth, checked_at: now(), cost_usd: cost };
+    log('claude.checked', 'member', db.owner.name, { details: { state: next.state, depth, source: next.source, ...(cost != null ? { cost_usd: cost } : {}) }, cost_usd: cost });
+  });
 }
 
 function log(kind, actor_type, actor_name, extra = {}) {
@@ -442,7 +513,7 @@ function spend(usd, actor) {
 function newTask(brief, fields) {
   const t = {
     id: randomUUID(), brief_id: brief.id, state: 'queued', result: null, result_state: null, review_note: null, error: null,
-    simulated: flags.simulate, created_at: now(), finished_at: null, reviewed_at: null, sampled: null, rung: null,
+    simulated: isSim(), created_at: now(), finished_at: null, reviewed_at: null, sampled: null, rung: null,
     kind: 'applicant', type_key: 'applicant_review', agent_id: db.worker.id, ...fields,
   };
   db.tasks.push(t);
@@ -487,7 +558,7 @@ function generalDraft(task) {
     return {
       title: `Draft: ${t}`,
       summary: `A first pass at "${t}", written from what you told ${db.chief.name}. Read it, change what is off, then use it yourself.`,
-      draft: `${flags.simulate ? '[SIMULATED]\n\n' : ''}Hi everyone,\n\nHere is this week in one place, so nobody has to dig for it:\n\n1. Saturday practice, 9:00 to 10:30, main gym. Doors open at 8:45.\n2. Bring a water bottle and indoor shoes.\n3. If plans change, reply to this note and I will sort it out.\n\nSee you Saturday,\n${db.owner.name}`,
+      draft: `${isSim() ? '[SIMULATED]\n\n' : ''}Hi everyone,\n\nHere is this week in one place, so nobody has to dig for it:\n\n1. Saturday practice, 9:00 to 10:30, main gym. Doors open at 8:45.\n2. Bring a water bottle and indoor shoes.\n3. If plans change, reply to this note and I will sort it out.\n\nSee you Saturday,\n${db.owner.name}`,
       assumptions: ['You send this yourself. Nightshift sends nothing.', 'Times and place are placeholders until you check them.'],
       questions: ['Is anything different this week, like a new time or a closed gym?'],
       sources: ['Your answer to the daily question'],
@@ -496,7 +567,7 @@ function generalDraft(task) {
   return {
     title: `Draft: ${t}`,
     summary: `A first pass at "${t}", written from what you told ${db.chief.name}. Read it, change what is off, then use it yourself.`,
-    draft: `${flags.simulate ? '[SIMULATED]\n\n' : ''}Hi {first name},\n\nGreat to see you at Thursday's intro session. A quick follow-up so the thread does not go cold:\n\n1. You mentioned hiring your first ops lead. Two members have done this in the last year and offered to share notes.\n2. The next small-group session is on the 12th. Reply here if you want a seat.\n\nNo need to reply if neither fits right now.\n\nMichael`,
+    draft: `${isSim() ? '[SIMULATED]\n\n' : ''}Hi {first name},\n\nGreat to see you at Thursday's intro session. A quick follow-up so the thread does not go cold:\n\n1. You mentioned hiring your first ops lead. Two members have done this in the last year and offered to share notes.\n2. The next small-group session is on the 12th. Reply here if you want a seat.\n\nNo need to reply if neither fits right now.\n\nMichael`,
     assumptions: ['Follow-ups go out from your own email, not from Nightshift.', 'Each member attended the most recent intro session.'],
     questions: ['Should the second point name the two members, or keep it general?'],
     sources: ['Your answer to the daily question', 'Load Map item'],
@@ -1218,11 +1289,11 @@ function checkRedLines(v) {
 
 function fullState(req) {
   const s = stage(req);
-  if (s === 'setup' || s === 'login') return { stage: s, simulate: flags.simulate, company: { name: db.company.name } };
+  if (s === 'setup' || s === 'login') return { stage: s, simulate: isSim(), company: { name: db.company.name } };
   const company = companyShape();
   const base = {
     stage: s,
-    simulate: flags.simulate,
+    simulate: isSim(),
     me: { id: 'member-1', name: db.owner.name },
     company,
     chief: db.chief,
@@ -1234,9 +1305,10 @@ function fullState(req) {
     inbox_open: db.inbox.filter((i) => i.state === 'open').length,
     chat_pending: db.chatPending,
     spend: { today_usd: db.spend, cap_usd: capUsd() },
+    claude: claudeState(),
     auth: flags.warning
       ? { api_key_source: 'ANTHROPIC_API_KEY', warning: 'An API key is in use, so runs are billed to that key instead of your Claude plan.' }
-      : { api_key_source: flags.simulate ? null : 'oauth', warning: null },
+      : { api_key_source: isSim() ? null : 'oauth', warning: null },
   };
   if (flags.phase0) return base;
   const p1 = phase1State();
@@ -1444,6 +1516,8 @@ function resetFromQuery(q) {
     cap: q.get('cap') === '1',
     warning: q.get('warning') === '1',
     simulate: q.get('simulate') !== '0',
+    claude: q.get('claude') || undefined,
+    win: q.get('win') === '1',
     phase0: q.get('phase0') === '1',
     devClock: q.get('devclock') !== '0',
   });
@@ -1714,6 +1788,27 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { brief_id: handOff(item).id });
   }
   if (p === '/api/agents' && m === 'GET') return send(res, 200, { agents: agentsState() });
+
+  // Claude connection (K.1 to K.3).
+  if (p === '/api/claude/check' && m === 'POST') {
+    const depth = body.depth || 'light';
+    if (!['light', 'full'].includes(depth)) return err(res, 400, 'bad_depth', 'Depth is light or full.');
+    if (db.claude.checking) return err(res, 409, 'busy', 'A check is already running.');
+    runClaudeCheck(depth);
+    return send(res, 202, { ok: true, claude: claudeState() });
+  }
+  if (p === '/api/claude/connect' && m === 'POST') {
+    db.claude.signedIn = db.claude.status.state !== 'blocked';
+    log('claude.connect_opened', 'member', db.owner.name, { details: { opened: flags.win } });
+    return send(res, 200, { opened: flags.win, command: CLAUDE_EXE, steps: CLAUDE_STEPS });
+  }
+  if (p === '/api/claude/test-mode' && m === 'POST') {
+    if (typeof body.on !== 'boolean') return err(res, 400, 'bad_value', 'Test mode is on or off.');
+    if (db.claude.locked) return err(res, 409, 'locked', 'Test mode is set in .env, so it stays on.');
+    db.claude.testMode = body.on;
+    log('settings.test_mode', 'member', db.owner.name, { details: { on: body.on } });
+    return send(res, 200, { ok: true, claude: claudeState() });
+  }
   if (p === '/api/keyring' && m === 'GET') {
     if (db.p1.modules.keyring !== 'unlocked') return err(res, 403, 'locked', 'The Keyring is locked.');
     return send(res, 200, keyringState());
