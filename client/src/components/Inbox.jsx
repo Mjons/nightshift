@@ -91,6 +91,9 @@ export default function Inbox({ items, stage, tasks, onOpen, onShowBrief, action
                   {item.subject_label && item.title && !item.title.includes(item.subject_label) && !/^Draft( page)?( ready)?$/i.test(item.title) && (
                     <span className="inbox-title">{item.title}</span>
                   )}
+                  {item.kind === 'spend_cap' && item.body?.scope === 'total' && (
+                    <span className="inbox-title">All your companies together</span>
+                  )}
                   {nActions > 0 && (
                     <span className="inbox-title inbox-asks">Asks to act: {nActions === 1 ? '1 action' : `${nActions} actions`} waiting on you</span>
                   )}

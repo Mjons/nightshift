@@ -31,9 +31,16 @@
 //                           error | unknown | test_mode | locked. Default: locked when simulating (like
 //                           NIGHTSHIFT_SIMULATE=1 in .env), else connected. Test mode drives `simulate`.
 //   MOCK_WIN=1              POST /api/claude/connect says it opened the sign-in window (opened: true)
+//   MOCK_COMPANIES=1        more companies (CONTRACTS.md M.0 to M.7): "Downtown Hoops" (blank, one draft in
+//                           Needs You) and "Corner Store Pilot" (archived). Needs a seeded scenario (not setup).
+//   MOCK_SPEND_CAP=total    like MOCK_SPEND_CAP=1, but the cap of all companies together is hit (M.4,
+//                           body.scope 'total'); turns MOCK_COMPANIES on so the total is spread out
+//   MOCK_TOTAL_CAP=10       spend.total_daily_cap_usd
+//   MOCK_MAX_ACTIVE=12      companies.max_active (set 2 to try the too_many refusal)
 //
 // The same switches work at runtime without a restart:
 //   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0&claude=not_signed_in&win=1
+//                     &companies=1&cap=total&totalcap=10&max=2
 // A scenario seeds the session too: GET /__mock/go?start=p1-day3 sets the cookie and redirects to /.
 // Requests are logged to stdout so the client's calls can be checked against the contract.
 
@@ -211,9 +218,29 @@ const WORKSPACE_DIR = path.resolve(HERE, '..', '..', 'workspace');
 const SAMPLE_DIR = path.resolve(HERE, '..', '..', 'sample');
 const PASSWORD = 'nightshift';
 
-let db;
+let db; // the company this request (or this timer) is about; see selectDb and withDb
 let flags;
 let timers = [];
+// One owner account, several companies (CONTRACTS.md M.0 to M.2). Each company has its own db.
+let companies = []; // every company's db, in the order they were made
+let sessions = new Map(); // session id -> company id
+let lastCompanyId = null;
+let totalRaised = 0; // raises of the total cap today (M.4)
+
+// Runs fn with `db` pointing at another company, then puts it back.
+function withDb(d, fn) {
+  const prev = db;
+  db = d;
+  try {
+    return fn();
+  } finally {
+    db = prev;
+  }
+}
+const isActive = (d) => !d.company.archived_at;
+const byCreated = (a, b) => (a.company.created_at < b.company.created_at ? -1 : a.company.created_at > b.company.created_at ? 1 : 0);
+const activeCompanies = () => companies.filter(isActive).sort(byCreated);
+const companyById = (id) => companies.find((d) => d.company.id === id) || null;
 
 // The mock's clock. The dev clock moves `offsetMs`; everything stamped uses it.
 const nowMs = () => Date.now() + (db?.p1?.offsetMs || 0);
@@ -227,31 +254,61 @@ function dayKeyOf(day) {
   return localKey(db.p1.baseMs + (day - 1) * DAY_MS);
 }
 
+function capMode(v) {
+  return v === 'total' ? 'total' : v === '1' || v === true || v === 'company' ? 'company' : false;
+}
+
 function reset(opts = {}) {
   timers.forEach(clearTimeout);
   timers = [];
+  const cap = opts.cap !== undefined ? capMode(opts.cap) : capMode(process.env.MOCK_SPEND_CAP);
   flags = {
     error: opts.error ?? process.env.MOCK_AGENT_ERROR === '1',
-    cap: opts.cap ?? process.env.MOCK_SPEND_CAP === '1',
+    cap,
+    companies: (opts.companies ?? process.env.MOCK_COMPANIES === '1') || cap === 'total',
+    totalCap: Number(opts.totalCap ?? process.env.MOCK_TOTAL_CAP ?? 10) || 10,
+    maxActive: Number(opts.maxActive ?? process.env.MOCK_MAX_ACTIVE ?? 12) || 12,
     simulate: opts.simulate ?? process.env.MOCK_SIMULATE !== '0',
     warning: opts.warning ?? process.env.MOCK_AUTH_WARNING === '1',
     phase0: opts.phase0 ?? process.env.MOCK_PHASE0 === '1',
     devClock: opts.devClock ?? process.env.MOCK_DEV_CLOCK !== '0',
     win: opts.win ?? process.env.MOCK_WIN === '1',
   };
+  companies = [];
+  sessions = new Map();
+  totalRaised = 0;
+  // The seeded row. Setup names it; seeded scenarios keep the High Signal sample.
+  db = makeCompanyDb({
+    id: 'co-1', name: 'High Signal', template: 'highsignal', web_search: true, red_lines: RED_LINES,
+    claude: claudeScenario(opts.claude || process.env.MOCK_CLAUDE || (flags.simulate ? 'locked' : 'connected')),
+  });
+  companies.push(db);
+  lastCompanyId = db.company.id;
+  const start = opts.start || process.env.MOCK_START || 'setup';
+  seed(start);
+  if (flags.companies && db.owner) seedCompanies();
+}
+
+// One company's whole world, as a fresh install has it after setup for that template (M.2).
+function makeCompanyDb({
+  id, name, description = '', template = 'highsignal', web_search = template === 'highsignal', workspace_dir = null,
+  red_lines, setup_done = false, baseMs = Date.now(), offsetMs = 0, hour = 10, created_at = null, claude,
+}) {
   const worker = { id: 'agent-worker', name: 'Applicant Reader', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
   const drafter = { id: 'agent-drafter', name: 'Drafter', status: 'idle', model: 'claude-sonnet-5-5', specialist: false, type: null };
-  db = {
+  const blank = template === 'blank';
+  return {
     owner: null,
-    // The seeded row. Setup names it; seeded scenarios keep the High Signal sample.
     company: {
-      id: 'co-1', name: 'High Signal', description: '', template: 'highsignal', web_search: true,
-      workspace_dir: null, red_lines: RED_LINES, setup_done: false,
+      id, name, description, template, web_search, workspace_dir,
+      red_lines: red_lines || (blank ? [...DEFAULT_RED_LINES] : [...RED_LINES]), setup_done,
+      archived_at: null, created_at: created_at || new Date(baseMs).toISOString(),
     },
-    sessions: new Set(),
+    claude,
     chief: { id: 'agent-chief', name: null, status: 'idle', model: 'claude-opus-5-5' },
-    worker,
-    agents: [worker, drafter],
+    // A blank company retires the Applicant Reader; the Drafter is the one worker (C.1).
+    worker: blank ? drafter : worker,
+    agents: blank ? [drafter] : [worker, drafter],
     modules: { briefs: 'locked', needs_you: 'locked' },
     brief: null,
     briefs: [],
@@ -265,10 +322,10 @@ function reset(opts = {}) {
     firstDraftDelivered: false,
     sync: false,
     p1: {
-      offsetMs: 0,
-      baseMs: Date.now(),
+      offsetMs,
+      baseMs,
       day: 1,
-      hour: 10,
+      hour,
       modules: { load_map: 'locked', roster: 'locked', trust_ladder: 'locked', keyring: 'locked', scoreboard: 'locked' },
       offer: null,
       offersToday: 0,
@@ -294,9 +351,6 @@ function reset(opts = {}) {
       poolIndex: 0,
     },
   };
-  db.claude = claudeScenario(opts.claude || process.env.MOCK_CLAUDE || (flags.simulate ? 'locked' : 'connected'));
-  const start = opts.start || process.env.MOCK_START || 'setup';
-  seed(start);
 }
 
 // ---------- Claude connection (CONTRACTS.md K.1 to K.4) ----------
@@ -391,12 +445,17 @@ function ownerSays(body) {
 }
 
 function capUsd() { return 10 + db.capRaised; }
+// M.4: every company's spend today against the total cap.
+function totalToday() { return Math.round(companies.reduce((sum, d) => sum + (d.spend || 0), 0) * 1000) / 1000; }
+function totalCapUsd() { return flags.totalCap + totalRaised; }
 
 function later(ms, fn) {
   if (db.sync) return fn();
+  // A timer finishes the work of the company that started it, whatever company is on screen then.
+  const owner = db;
   const t = setTimeout(() => {
     timers = timers.filter((x) => x !== t);
-    fn();
+    withDb(owner, fn);
   }, ms);
   timers.push(t);
 }
@@ -575,20 +634,36 @@ function generalDraft(task) {
 }
 
 let runs = 0;
+function capHitBody(scope, agentName) {
+  if (scope === 'total') {
+    return {
+      scope: 'total', today_usd: totalToday(), cap_usd: totalCapUsd(),
+      message: `All your companies together reached $${totalCapUsd().toFixed(2)} today. Raise it by $5.00 for today, or wait until tomorrow.`,
+    };
+  }
+  return {
+    scope: 'company', today_usd: db.spend, cap_usd: capUsd(),
+    message: `${agentName} stopped because today's spend reached the $${capUsd().toFixed(2)} cap. Raise it by $5.00 for today, or wait until tomorrow.`,
+  };
+}
+
 function runNext() {
+  // M.3: an archived company starts no new work.
+  if (db.company.archived_at) return;
   if (db.tasks.some((t) => t.state === 'running')) return;
   const task = db.tasks.find((t) => t.state === 'queued');
   if (!task) return maybeComplete();
   const agent = agentById(task.agent_id) || db.worker;
-  if (flags.cap && db.spend >= capUsd() - 0.0001) {
+  const hit =
+    flags.cap === 'total' ? (totalToday() >= totalCapUsd() - 0.0001 ? 'total' : null)
+      : flags.cap && db.spend >= capUsd() - 0.0001 ? 'company' : null;
+  if (hit) {
     db.tasks.filter((t) => t.state === 'queued').forEach((t) => (t.state = 'blocked'));
+    const body = capHitBody(hit, agent.name);
     if (!db.inbox.some((i) => i.kind === 'spend_cap' && i.state === 'open')) {
-      openItem('spend_cap', "Today's cap is reached", null, null, {
-        message: `${agent.name} stopped because today's spend reached the $${capUsd().toFixed(2)} cap. Raise it by $5.00 for today, or wait until tomorrow.`,
-        today_usd: db.spend, cap_usd: capUsd(),
-      });
+      openItem('spend_cap', "Today's cap is reached", null, null, body);
     }
-    log('spend.cap_hit', 'system', null, { details: { scope: 'company', today_usd: db.spend, cap_usd: capUsd() } });
+    log('spend.cap_hit', 'system', null, { details: { scope: hit, today_usd: body.today_usd, cap_usd: body.cap_usd } });
     return;
   }
   task.state = 'running';
@@ -804,8 +879,14 @@ function resolveItem(item, { action, edited_result, note }) {
     syncActionStates();
   }
   if (action === 'raise_cap') {
-    db.capRaised += 5;
-    log('spend.cap_raised', 'member', db.owner.name, { details: { amount_usd: 5 } });
+    // A total-cap item raises the total of all companies (M.4); otherwise this company's cap.
+    if (item.body?.scope === 'total') {
+      totalRaised += 5;
+      log('spend.cap_raised', 'member', db.owner.name, { details: { scope: 'total', amount_usd: 5 } });
+    } else {
+      db.capRaised += 5;
+      log('spend.cap_raised', 'member', db.owner.name, { details: { amount_usd: 5 } });
+    }
     db.tasks.filter((t) => t.state === 'blocked').forEach((t) => (t.state = 'queued'));
     flags.cap = false;
     later(300, runNext);
@@ -1311,6 +1392,14 @@ function fullState(req) {
       : { api_key_source: isSim() ? null : 'oauth', warning: null },
   };
   if (flags.phase0) return base;
+  // M.4, M.6: the account, the other companies at a glance, and spend across all of them.
+  base.account = { name: db.owner.name };
+  const active = activeCompanies();
+  base.companies = {
+    count: active.length,
+    needs_you_elsewhere: active.filter((d) => d !== db).reduce((n, d) => n + d.inbox.filter((i) => i.state === 'open').length, 0),
+  };
+  base.spend = { ...base.spend, total_today_usd: totalToday(), total_cap_usd: totalCapUsd() };
   const p1 = phase1State();
   return { ...base, ...p1, modules: { ...db.modules, ...p1.modules } };
 }
@@ -1358,10 +1447,20 @@ function seed(start) {
       message: 'Applicant Reader ran out of time on this one and stopped. Nothing was sent. You can try again or dismiss it.',
     });
   }
+  if (flags.cap === 'total') {
+    // The rest of the total is spent in Downtown Hoops (seedCompanies), so together they hit it.
+    db.spend = Math.round((flags.totalCap - 6.4) * 100) / 100;
+    db.tasks.filter((t) => t.state === 'queued').forEach((t) => (t.state = 'blocked'));
+    openItem('spend_cap', "Today's cap is reached", null, null, {
+      ...capHitBody('total'), today_usd: flags.totalCap,
+    });
+    return;
+  }
   if (flags.cap) {
     db.spend = 10;
     db.tasks.filter((t) => t.state === 'queued').forEach((t) => (t.state = 'blocked'));
     openItem('spend_cap', "Today's cap is reached", null, null, {
+      scope: 'company',
       message: "Applicant Reader stopped because today's spend reached the $10.00 cap. Raise it by $5.00 for today, or wait until tomorrow.",
       today_usd: 10, cap_usd: 10,
     });
@@ -1463,17 +1562,94 @@ function seedPhase1(target) {
   db.sync = false;
 }
 
+// ---------- more companies (CONTRACTS.md M.0 to M.7) ----------
+const KID_LINES = ['Never contact a parent or a player.', "No child's personal details in drafts."];
+
+// Downtown Hoops: a blank company with one draft waiting in Needs You. Corner Store Pilot: archived.
+function seedCompanies() {
+  const main = db;
+  const at = (ms) => new Date(ms).toISOString();
+  const born = Date.parse(main.company.created_at);
+  const hoops = makeCompanyDb({
+    id: 'co-2', name: 'Downtown Hoops', description: 'Saturday basketball for kids', template: 'blank', web_search: false,
+    red_lines: [...DEFAULT_RED_LINES, ...KID_LINES], setup_done: true,
+    baseMs: main.p1.baseMs, offsetMs: main.p1.offsetMs, hour: main.p1.hour, created_at: at(born + 60 * 1000), claude: main.claude,
+  });
+  const pilot = makeCompanyDb({
+    id: 'co-3', name: 'Corner Store Pilot', description: 'A test run for the shop', template: 'blank', setup_done: true,
+    baseMs: main.p1.baseMs, offsetMs: main.p1.offsetMs, hour: main.p1.hour, created_at: at(born - 2 * DAY_MS), claude: main.claude,
+  });
+  for (const d of [hoops, pilot]) {
+    d.owner = main.owner;
+    companies.push(d);
+    withDb(d, () => {
+      log('owner.created', 'member', db.owner.name);
+      log('company.set_up', 'member', db.owner.name, { details: { template: 'blank', has_folder: false, web_search: db.company.web_search, red_lines: db.company.red_lines.length } });
+    });
+  }
+  withDb(hoops, () => {
+    db.sync = true;
+    nameChief('Scout');
+    answer('I rewrote the Saturday practice schedule by hand, three times.');
+    confirmBrief();
+    db.sync = false;
+    db.spend = flags.cap === 'total' ? 6.4 : 1.25;
+  });
+  withDb(pilot, () => {
+    db.sync = true;
+    nameChief('Juno');
+    db.sync = false;
+    db.company.archived_at = at(born - DAY_MS);
+    log('company.archived', 'member', db.owner.name);
+  });
+}
+
+function companyListShape(currentId) {
+  const ordered = [...activeCompanies(), ...companies.filter((d) => !isActive(d)).sort(byCreated)];
+  return ordered.map((d) => ({
+    id: d.company.id, name: d.company.name, description: d.company.description, template: d.company.template,
+    archived: !isActive(d), current: d.company.id === currentId,
+    needs_you: d.inbox.filter((i) => i.state === 'open').length, created_at: d.company.created_at,
+  }));
+}
+
+// C.1 company checks, shared by setup and POST /api/companies. Returns [code, message] or null.
+function checkCompany(co) {
+  if (!co || typeof co !== 'object') return ['bad_company', 'Company details are missing.'];
+  const cname = typeof co.name === 'string' ? co.name.trim() : '';
+  if (cname.length < 1 || cname.length > 60) return ['bad_company_name', 'Give your company a name of 1 to 60 characters.'];
+  if (co.description != null && (typeof co.description !== 'string' || co.description.length > 280)) return ['bad_description', 'Keep what it does under 280 characters.'];
+  if (!['blank', 'highsignal'].includes(co.template)) return ['bad_template', 'Pick one of the two starting points.'];
+  const bad = checkFolder(co.workspace_dir) || (co.template === 'blank' ? checkRedLines(co.red_lines) : null);
+  if (bad) return bad;
+  if (co.web_search != null && typeof co.web_search !== 'boolean') return ['bad_web_search', 'Web search is on or off.'];
+  return null;
+}
+
+const REFUSE = {
+  last_company: "This is your only active company, so it can't be archived. Make or restore another one first.",
+  highsignal_exists: 'You already have the High Signal sample. There is only one, because it reads the one sample database.',
+  too_many: () => `You can have ${flags.maxActive} active companies at once. Archive one first.`,
+  archived: 'That company is archived. Restore it first.',
+};
+const refuse = (code) => (typeof REFUSE[code] === 'function' ? REFUSE[code]() : REFUSE[code]);
+
 // ---------- SSE ----------
-const clients = new Set();
-let pendingKinds = new Set();
+// A stream belongs to the company its session had when it opened (M.3).
+const clients = new Set(); // { res, cid }
+let pendingKinds = new Map(); // company id ('*' = every stream) -> Set of kinds
 let emitTimer = null;
-function emit(kind) {
-  pendingKinds.add(kind);
+function emit(kind, cid = db?.company?.id) {
+  if (!pendingKinds.has(cid)) pendingKinds.set(cid, new Set());
+  pendingKinds.get(cid).add(kind);
   clearTimeout(emitTimer);
   emitTimer = setTimeout(() => {
-    const data = JSON.stringify({ kinds: [...pendingKinds] });
-    pendingKinds = new Set();
-    for (const res of clients) res.write(`event: change\ndata: ${data}\n\n`);
+    const all = pendingKinds;
+    pendingKinds = new Map();
+    for (const c of clients) {
+      const kinds = new Set([...(all.get(c.cid) || []), ...(all.get('*') || [])]);
+      if (kinds.size) c.res.write(`event: change\ndata: ${JSON.stringify({ kinds: [...kinds] })}\n\n`);
+    }
   }, 150);
 }
 
@@ -1484,12 +1660,29 @@ function cookieSession(req) {
 }
 function authed(req) {
   const s = cookieSession(req);
-  return Boolean(s && db.sessions.has(s));
+  return Boolean(s && sessions.has(s));
 }
-function newSession(res) {
+function newSession(res, companyId = db.company.id) {
   const id = randomUUID();
-  db.sessions.add(id);
+  sessions.set(id, companyId);
   res.setHeader('Set-Cookie', `ns_session=${id}; HttpOnly; SameSite=Strict; Path=/`);
+}
+
+// Points `db` at the session's company. A session whose company was archived (in another tab)
+// moves to the oldest active one (M.1). No session: the last company, only to decide the stage.
+function selectDb(req) {
+  const sid = cookieSession(req);
+  if (sid && sessions.has(sid)) {
+    let d = companyById(sessions.get(sid));
+    if (!d || !isActive(d)) {
+      d = activeCompanies()[0] || companies[0];
+      sessions.set(sid, d.company.id);
+    }
+    db = d;
+    return;
+  }
+  const last = companyById(lastCompanyId);
+  db = last && isActive(last) ? last : activeCompanies()[0] || companies[0];
 }
 
 function send(res, status, body) {
@@ -1513,15 +1706,18 @@ function resetFromQuery(q) {
   reset({
     start: q.get('start') || 'setup',
     error: q.get('error') === '1',
-    cap: q.get('cap') === '1',
+    cap: q.get('cap') || false,
     warning: q.get('warning') === '1',
     simulate: q.get('simulate') !== '0',
     claude: q.get('claude') || undefined,
     win: q.get('win') === '1',
     phase0: q.get('phase0') === '1',
     devClock: q.get('devclock') !== '0',
+    companies: q.get('companies') === '1',
+    totalCap: q.get('totalcap') || undefined,
+    maxActive: q.get('max') || undefined,
   });
-  emit('mock.reset');
+  emit('mock.reset', '*');
 }
 
 const server = http.createServer(async (req, res) => {
@@ -1537,12 +1733,14 @@ const server = http.createServer(async (req, res) => {
   // Reset to a scenario and sign in, in one browser visit (proxied through vite as /api/__mock/go).
   if ((p === '/__mock/go' || p === '/api/__mock/go') && m === 'GET') {
     resetFromQuery(url.searchParams);
-    if (db.owner) newSession(res);
+    if (db.owner) newSession(res, lastCompanyId);
     res.writeHead(302, { Location: url.searchParams.get('to') || '/' });
     return res.end();
   }
 
   if (!p.startsWith('/api/')) return err(res, 404, 'not_found', 'Not found.');
+  selectDb(req);
+  let mm;
 
   if (m !== 'GET' && req.headers['x-nightshift'] !== '1') return err(res, 403, 'csrf', 'Missing X-Nightshift header.');
   const body = m === 'GET' ? {} : await readBody(req);
@@ -1552,21 +1750,15 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/state' && m === 'GET') return send(res, 200, fullState(req));
 
   if (p === '/api/setup' && m === 'POST') {
-    if (db.owner) return err(res, 409, 'exists', 'An owner already exists.');
+    if (db.owner) return err(res, 409, 'already_set_up', 'Nightshift is already set up. Sign in instead.');
     if (typeof body.name !== 'string' || !body.name.trim()) return err(res, 400, 'name_required', 'Name is required.');
     if (typeof body.password !== 'string' || body.password.length < 8) return err(res, 400, 'weak_password', 'Password needs 8 characters or more.');
     const co = body.company;
     if (co !== undefined) {
-      if (!co || typeof co !== 'object') return err(res, 400, 'bad_company', 'Company details are missing.');
-      const cname = typeof co.name === 'string' ? co.name.trim() : '';
-      if (cname.length < 1 || cname.length > 60) return err(res, 400, 'bad_company_name', 'Give your company a name of 1 to 60 characters.');
-      if (co.description != null && (typeof co.description !== 'string' || co.description.length > 280)) return err(res, 400, 'bad_description', 'Keep what it does under 280 characters.');
-      if (!['blank', 'highsignal'].includes(co.template)) return err(res, 400, 'bad_template', 'Pick one of the two starting points.');
-      const bad = checkFolder(co.workspace_dir) || (co.template === 'blank' ? checkRedLines(co.red_lines) : null);
+      const bad = checkCompany(co);
       if (bad) return err(res, 400, bad[0], bad[1]);
-      if (co.web_search != null && typeof co.web_search !== 'boolean') return err(res, 400, 'bad_web_search', 'Web search is on or off.');
       const c = db.company;
-      c.name = cname;
+      c.name = co.name.trim();
       c.description = (co.description || '').trim();
       c.template = co.template;
       c.workspace_dir = typeof co.workspace_dir === 'string' && co.workspace_dir.trim() ? co.workspace_dir.trim() : null;
@@ -1586,11 +1778,14 @@ const server = http.createServer(async (req, res) => {
     log('company.set_up', 'member', db.owner.name, {
       details: { template: c.template, has_folder: Boolean(c.workspace_dir), web_search: c.web_search, red_lines: c.red_lines.length },
     });
+    lastCompanyId = db.company.id;
     newSession(res);
     return send(res, 201, { ok: true });
   }
   if (p === '/api/login' && m === 'POST') {
     if (!db.owner || body.password !== db.owner.password) return err(res, 401, 'bad_password', 'That password did not match.');
+    // M.1: the last company if it is active, else the oldest active one (selectDb picked it).
+    lastCompanyId = db.company.id;
     newSession(res);
     log('session.login', 'member', db.owner.name);
     return send(res, 200, { ok: true });
@@ -1599,7 +1794,7 @@ const server = http.createServer(async (req, res) => {
   if (!authed(req)) return err(res, 401, 'unauthorized', 'Sign in first.');
 
   if (p === '/api/logout' && m === 'POST') {
-    db.sessions.delete(cookieSession(req));
+    sessions.delete(cookieSession(req));
     res.setHeader('Set-Cookie', 'ns_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
     return send(res, 200, { ok: true });
   }
@@ -1607,11 +1802,12 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/stream' && m === 'GET') {
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
     res.write(': hello\n\n');
-    clients.add(res);
+    const client = { res, cid: db.company.id };
+    clients.add(client);
     const hb = setInterval(() => res.write(': hb\n\n'), 25000);
     req.on('close', () => {
       clearInterval(hb);
-      clients.delete(res);
+      clients.delete(client);
     });
     return;
   }
@@ -1619,20 +1815,95 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/thread' && m === 'GET') return send(res, 200, { thread_id: 'thread-1', messages: db.messages });
 
   if (p === '/api/company' && m === 'PATCH') {
-    const allowed = ['description', 'red_lines', 'web_search', 'workspace_dir'];
+    const allowed = ['name', 'description', 'red_lines', 'web_search', 'workspace_dir'];
     const keys = Object.keys(body);
     if (!keys.length || keys.some((k) => !allowed.includes(k))) return err(res, 400, 'bad_fields', 'Unknown or missing fields.');
+    if ('name' in body && (typeof body.name !== 'string' || body.name.trim().length < 1 || body.name.trim().length > 60)) {
+      return err(res, 400, 'bad_company_name', 'Give your company a name of 1 to 60 characters.');
+    }
     if ('description' in body && (typeof body.description !== 'string' || body.description.length > 280)) return err(res, 400, 'bad_description', 'Keep what it does under 280 characters.');
     if ('web_search' in body && typeof body.web_search !== 'boolean') return err(res, 400, 'bad_web_search', 'Web search is on or off.');
     const bad = ('workspace_dir' in body ? checkFolder(body.workspace_dir) : null) || ('red_lines' in body ? checkRedLines(body.red_lines) : null);
     if (bad) return err(res, 400, bad[0], bad[1]);
     const c = db.company;
+    if ('name' in body) c.name = body.name.trim();
     if ('description' in body) c.description = body.description.trim();
     if ('web_search' in body) c.web_search = body.web_search;
     if ('workspace_dir' in body) c.workspace_dir = typeof body.workspace_dir === 'string' && body.workspace_dir.trim() ? body.workspace_dir.trim() : null;
     if ('red_lines' in body) c.red_lines = body.red_lines.map((l) => l.trim());
     log('company.updated', 'member', db.owner.name, { details: { fields: keys } });
     return send(res, 200, { company: companyShape() });
+  }
+
+  // ---------- companies (M.2) ----------
+  if (p === '/api/companies' && m === 'GET') return send(res, 200, { companies: companyListShape(db.company.id) });
+  if (p === '/api/companies' && m === 'POST') {
+    const bad = checkCompany(body);
+    if (bad) return err(res, 400, bad[0], bad[1]);
+    if (body.template === 'highsignal' && companies.some((d) => d.company.template === 'highsignal')) {
+      return err(res, 409, 'highsignal_exists', refuse('highsignal_exists'));
+    }
+    if (activeCompanies().length >= flags.maxActive) return err(res, 409, 'too_many', refuse('too_many'));
+    const from = db;
+    const blank = body.template === 'blank';
+    // Day one starts now, on the same clock as the others.
+    const d = makeCompanyDb({
+      id: `co-${companies.length + 1}`, name: body.name.trim(), description: (body.description || '').trim(), template: body.template,
+      web_search: Boolean(body.web_search),
+      workspace_dir: typeof body.workspace_dir === 'string' && body.workspace_dir.trim() ? body.workspace_dir.trim() : null,
+      red_lines: blank ? (Array.isArray(body.red_lines) ? body.red_lines.map((l) => l.trim()) : [...DEFAULT_RED_LINES]) : [...RED_LINES],
+      setup_done: true, baseMs: nowMs(), offsetMs: from.p1.offsetMs, hour: from.p1.hour, created_at: now(), claude: from.claude,
+    });
+    d.owner = from.owner;
+    companies.push(d);
+    sessions.set(cookieSession(req), d.company.id);
+    lastCompanyId = d.company.id;
+    const company = withDb(d, () => {
+      log('company.created', 'member', db.owner.name, { details: { template: db.company.template } });
+      log('owner.created', 'member', db.owner.name);
+      log('company.set_up', 'member', db.owner.name, {
+        details: { template: db.company.template, has_folder: Boolean(db.company.workspace_dir), web_search: db.company.web_search, red_lines: db.company.red_lines.length },
+      });
+      log('session.switched', 'member', db.owner.name, { details: { from: from.company.id } });
+      return companyShape();
+    });
+    return send(res, 201, { company, companies: companyListShape(d.company.id) });
+  }
+  if ((mm = /^\/api\/companies\/([^/]+)\/(switch|archive|restore)$/.exec(p)) && m === 'POST') {
+    const target = companyById(decodeURIComponent(mm[1]));
+    if (!target) return err(res, 404, 'not_found', 'No such company.');
+    const sid = cookieSession(req);
+    const verb = mm[2];
+    if (verb === 'switch') {
+      if (!isActive(target)) return err(res, 409, 'archived', refuse('archived'));
+      const from = db.company.id;
+      sessions.set(sid, target.company.id);
+      lastCompanyId = target.company.id;
+      withDb(target, () => log('session.switched', 'member', db.owner.name, { details: { from } }));
+      return send(res, 200, { ok: true });
+    }
+    if (verb === 'archive') {
+      if (!isActive(target)) return send(res, 200, { ok: true });
+      const others = activeCompanies().filter((d) => d !== target);
+      if (!others.length) return err(res, 409, 'last_company', refuse('last_company'));
+      target.company.archived_at = now();
+      withDb(target, () => log('company.archived', 'member', db.owner.name));
+      // Archiving the current company moves the session to the oldest other active one.
+      if (sessions.get(sid) === target.company.id) {
+        sessions.set(sid, others[0].company.id);
+        lastCompanyId = others[0].company.id;
+      }
+      return send(res, 200, { ok: true });
+    }
+    // restore
+    if (isActive(target)) return send(res, 200, { ok: true });
+    if (activeCompanies().length >= flags.maxActive) return err(res, 409, 'too_many', refuse('too_many'));
+    target.company.archived_at = null;
+    withDb(target, () => {
+      log('company.restored', 'member', db.owner.name);
+      later(300, runNext);
+    });
+    return send(res, 200, { ok: true });
   }
 
   const s = stage(req);
@@ -1679,7 +1950,6 @@ const server = http.createServer(async (req, res) => {
     return send(res, 202, { ok: true });
   }
 
-  let mm;
   if ((mm = /^\/api\/briefs\/([^/]+)$/.exec(p))) {
     const brief = db.briefs.find((b) => b.id === mm[1]);
     if (!brief) return err(res, 404, 'not_found', 'No such brief.');
@@ -1748,7 +2018,8 @@ const server = http.createServer(async (req, res) => {
     if (m === 'POST') {
       const h = Number(body.hours);
       if (!(h >= 0.25 && h <= 240)) return err(res, 400, 'bad_hours', 'Hours must be from 0.25 to 240.');
-      advance(h);
+      // One clock for every company.
+      for (const d of companies) withDb(d, () => advance(h));
     }
     return send(res, 200, { now: now(), offset_ms: db.p1.offsetMs, day: dayKeyOf(db.p1.day) });
   }
