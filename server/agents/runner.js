@@ -1,0 +1,210 @@
+// Runs one agent job in its own child process (worker.js) and always comes back with a full
+// RunResult (CONTRACTS 5.1, 5.4). It never throws for agent failures: a crash, a hang or a bad
+// answer all become { ok: false, error: { code, message } } so the server can log and move on.
+//
+// Why a child process: the agent's Claude Code subprocess, its MCP tools and any SDK bug live
+// and die with the child. A timeout kills the child and everything under it, and the child never
+// sees the Nightshift database credentials.
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.js');
+const DEFAULT_TIMEOUT_MS = 240_000;
+// After asking the worker to stop, how long it gets to stop its own Claude Code subprocess
+// before it is killed outright.
+const STOP_GRACE_MS = 2_000;
+
+/** Variables the worker must never see. The worker removes SAMPLE_DATABASE_URL itself for Claude Code. */
+export const PARENT_ONLY_ENV = Object.freeze(['DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET']);
+
+/**
+ * The worker's environment: a copy of ours minus the Nightshift database and session secrets.
+ * They are set to '' rather than left out, because the worker imports server/env.js (through
+ * db/pool.js), and loadEnv() fills in any variable that is undefined from .env. An empty string
+ * counts as set, so the secrets stay out, and env('DATABASE_URL') in the child fails loudly.
+ */
+export function childEnv(source = process.env) {
+  const out = {};
+  for (const [k, v] of Object.entries(source)) {
+    if (v === undefined) continue;
+    // Windows env names are case-insensitive, so compare upper-cased.
+    if (PARENT_ONLY_ENV.includes(k.toUpperCase())) continue;
+    out[k] = v;
+  }
+  for (const k of PARENT_ONLY_ENV) out[k] = '';
+  return out;
+}
+
+const ERROR_CODES = new Set(['auth', 'budget', 'max_turns', 'invalid_output', 'timeout', 'crashed', 'rate_limit', 'sdk']);
+
+function num(v) {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0;
+}
+
+function str(v, max = 500) {
+  if (typeof v !== 'string') return '';
+  return v.length > max ? v.slice(0, max) : v;
+}
+
+/** Strip anything that looks like a URL with credentials or a connection string. */
+export function redact(s) {
+  return String(s ?? '')
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s'"]*/gi, '[address hidden]')
+    .replace(/\b(password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*\S+/gi, '$1=[hidden]');
+}
+
+export function normalizeToolEvent(e = {}) {
+  return {
+    tool: str(e.tool, 120) || 'unknown',
+    decision: e.decision === 'allow' ? 'allow' : 'deny',
+    reason: str(e.reason, 300),
+    red_line: e.red_line === true,
+    input_summary: str(e.input_summary, 200),
+  };
+}
+
+/** Coerce whatever came back into the exact RunResult shape, every field present. */
+export function normalizeResult(raw, { run_id, simulated, seenTools = [] } = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const u = r.usage && typeof r.usage === 'object' ? r.usage : {};
+  let error = null;
+  if (r.error) {
+    const code = ERROR_CODES.has(r.error.code) ? r.error.code : 'sdk';
+    error = { code, message: redact(str(r.error.message, 1000)) || 'The agent run failed.' };
+  }
+  const ok = r.ok === true && !error && r.structured != null;
+  if (!ok && !error) error = { code: 'invalid_output', message: 'The agent finished without a usable answer.' };
+  const tools = Array.isArray(r.tool_calls) ? r.tool_calls : seenTools;
+  return {
+    ok,
+    run_id,
+    simulated: r.simulated === true || simulated === true,
+    structured: ok ? r.structured : null,
+    text: typeof r.text === 'string' ? r.text.slice(0, 20_000) : '',
+    error,
+    usage: {
+      model: typeof u.model === 'string' ? u.model : null,
+      tokens_in: num(u.tokens_in),
+      tokens_out: num(u.tokens_out),
+      tokens_cache_read: num(u.tokens_cache_read),
+      tokens_cache_write: num(u.tokens_cache_write),
+      cost_usd: num(u.cost_usd),
+      web_searches: num(u.web_searches),
+      num_turns: num(u.num_turns),
+      duration_ms: num(u.duration_ms),
+    },
+    tool_calls: tools.map(normalizeToolEvent),
+    api_key_source: typeof r.api_key_source === 'string' ? r.api_key_source : null,
+  };
+}
+
+/**
+ * @param {object} job  CONTRACTS 5.2
+ * @param {{ onEvent?: (evt: object) => void }} [opts]
+ * @returns {Promise<object>} RunResult
+ */
+export async function runJob(job, { onEvent } = {}) {
+  const started = Date.now();
+  const j = { ...(job || {}) };
+  if (!j.run_id) j.run_id = randomUUID();
+  const run_id = j.run_id;
+  const simulated = process.env.NIGHTSHIFT_SIMULATE === '1';
+  const timeoutMs = Number.isFinite(j.timeout_ms) && j.timeout_ms > 0 ? j.timeout_ms : DEFAULT_TIMEOUT_MS;
+  const seenTools = [];
+
+  const emit = (evt) => {
+    if (typeof onEvent !== 'function') return;
+    try {
+      onEvent(evt);
+    } catch {
+      // A broken listener must not break the run.
+    }
+  };
+
+  return new Promise((resolve) => {
+    let done = false;
+    let child;
+    let stderrTail = '';
+    let killTimer;
+
+    const fail = (code, message) => normalizeResult(
+      { ok: false, error: { code, message }, simulated, usage: { duration_ms: Date.now() - started } },
+      { run_id, simulated, seenTools },
+    );
+
+    const stopChild = () => {
+      if (!child || child.exitCode !== null || child.signalCode !== null) return;
+      // Ask first so the worker can abort its Claude Code subprocess cleanly, then make sure.
+      try { if (child.connected) child.send({ type: 'abort' }); } catch { /* already gone */ }
+      killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }, STOP_GRACE_MS);
+      killTimer.unref?.();
+    };
+
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(result);
+      stopChild();
+    };
+
+    const timer = setTimeout(() => {
+      finish(fail('timeout', `The agent did not finish within ${Math.round(timeoutMs / 1000)} seconds and was stopped.`));
+    }, timeoutMs);
+
+    try {
+      child = fork(WORKER, [], {
+        env: childEnv(process.env),
+        // stdout is not used; stderr is kept (tail only) to explain crashes.
+        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+        execPath: process.execPath,
+        windowsHide: true,
+      });
+    } catch (err) {
+      finish(fail('crashed', `Could not start the agent process: ${redact(err && err.message)}`));
+      return;
+    }
+
+    child.stderr?.on('data', (d) => {
+      stderrTail = (stderrTail + d.toString()).slice(-4000);
+      if (process.env.NIGHTSHIFT_DEBUG_AGENTS === '1') process.stderr.write(redact(d.toString()));
+    });
+
+    child.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'started') {
+        emit({ type: 'started' });
+      } else if (msg.type === 'tool') {
+        const evt = normalizeToolEvent(msg);
+        seenTools.push(evt);
+        if (!done) emit({ type: 'tool', ...evt });
+      } else if (msg.type === 'env_probe' && process.env.NIGHTSHIFT_TEST_ENV_PROBE === '1') {
+        emit({ type: 'env_probe', present: msg.present });
+      } else if (msg.type === 'result') {
+        finish(normalizeResult(msg.result, { run_id, simulated, seenTools }));
+      }
+    });
+
+    child.on('error', (err) => {
+      finish(fail('crashed', `The agent process failed: ${redact(err && err.message)}`));
+    });
+
+    child.on('exit', (code, signal) => {
+      clearTimeout(killTimer);
+      if (done) return;
+      const lastLine = redact(stderrTail.trim().split(/\r?\n/).pop() || '').slice(0, 300);
+      finish(fail('crashed', `The agent process stopped without an answer (${signal || `exit code ${code}`}).`
+        + (lastLine ? ` Last output: ${lastLine}` : '')));
+    });
+
+    try {
+      child.send({ type: 'job', job: j });
+    } catch (err) {
+      finish(fail('crashed', `Could not hand the job to the agent process: ${redact(err && err.message)}`));
+    }
+  });
+}
