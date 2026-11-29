@@ -45,8 +45,11 @@ Nothing new shows on day 1. From day 2, Chief makes at most one offer a day, and
 4. **Trust Ladder.** Five untouched approvals in a row earns a promotion: Shadow, Co-pilot, Solo, Silent. One edit or send-back drops a rung.
 5. **Keyring.** From Co-pilot up, an agent can ask to mark an applicant reviewed. The first time that needs access, Chief asks you for a scoped grant (status only, 7 days). Agents never hold the login; Nightshift does the change itself.
 6. **Scoreboard.** After seven active days: the week's score and your first afternoon offline.
+7. **Gmail and Drive.** After you copy or save three drafts (only once Google is set up, see below).
 
 Every draft page, from the first draft, has **Copy** (the draft as plain text) and **Save to folder** (a .md file in `nightshift-drafts` inside your company's own folder, where its agents can read it later; with no folder of its own, and for High Signal, in Nightshift's own `exports` folder, which agents never read and which is never the High Signal folder). The page shows the full path. Nothing is overwritten and nothing is sent anywhere.
+
+**Gmail drafts and Save to Drive (optional).** With a one-time setup in your own Google Cloud project (follow [docs/google-setup.md](docs/google-setup.md), then add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to `.env` and restart), each company can connect a Google account. Its draft pages then get **Put in Gmail drafts** (a draft in your Gmail, with an optional To; Nightshift never sends it, you press Send in Gmail) and **Save to Drive** (a Google Doc in a "Nightshift drafts" folder). Only your own button press reaches Google; agents never can. Applicant pages and the High Signal sample never go to Google. Connect, Reconnect and Disconnect are in Manage companies. Open Nightshift at http://127.0.0.1:4747 (not localhost) so Google's sign-in comes back to your session. Without the setup, nothing Google shows.
 
 Click Chief, or an agent's row under "Working for", to open its settings: rename it, pick its model (Opus 5.5, Sonnet 5.5 or Haiku 5.5), see its tools, today's spend and its playbook, add or remove your own rules for it, remove a wrong lesson, and (once the Trust Ladder is open) move it down a rung. When you send a draft back, **Always do this** keeps your note as a standing rule for that agent on that kind of work.
 

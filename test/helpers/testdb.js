@@ -10,6 +10,10 @@ import { adminPool } from '../../server/db/pool.js';
 const MIGRATIONS = path.join(ROOT, 'server', 'db', 'migrations');
 
 export async function createTestDb() {
+  // Tests never use the owner's real Google client from .env (Phase 1.7). An empty value counts as
+  // unset and keeps .env from filling it in. test/google.test.js sets its own fake one.
+  process.env.GOOGLE_CLIENT_ID = '';
+  process.env.GOOGLE_CLIENT_SECRET = '';
   const name = 'nightshift_test_' + crypto.randomBytes(5).toString('hex');
   const admin = adminPool();
   await admin.query(`create database ${name}`);

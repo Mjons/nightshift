@@ -2352,7 +2352,7 @@ const server = http.createServer(async (req, res) => {
       const bad = to.find((x) => !/^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/.test(x));
       if (bad) return err(res, 400, 'bad_request', `"${bad.slice(0, 60)}" is not a plain email address. Use addresses like name@example.com, separated by commas.`);
       log('draft.gmail_drafted', 'member', db.owner.name, { details: { needs_you_id: d.item.id, recipients: to.length } });
-      return send(res, 200, { ok: true, recipients: to.length, gmail_url: 'https://mail.google.com/mail/u/0/#drafts' });
+      return send(res, 200, { ok: true, recipients: to.length, gmail_url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(db.google.email || '')}#drafts` });
     }
     db.google.folder = true;
     db.google.docs += 1;

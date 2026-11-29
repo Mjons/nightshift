@@ -125,6 +125,61 @@ export function renderDraftFile(result, item = {}, meta = {}) {
   return `# ${draftTitle(result, item)}\n\n${header}\n\n---\n\n${renderDraftBody(result, item)}`;
 }
 
+/**
+ * The body of an email made from a draft (Put in Gmail drafts): only the draft itself, as plain
+ * text. No title line (the title is the subject), no summary, assumptions, questions or sources.
+ * An applicant page has no email body: it never goes to Google.
+ */
+export function renderEmailBody(result) {
+  if (!isGeneralDraft(result)) return '';
+  return `${plain(result.draft)}\n`;
+}
+
+const escapeHtml = (s) => String(s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/**
+ * The saved file as simple HTML, for Save to Drive (Google converts it to a Doc): the same text as
+ * Save to folder, with its markers turned into structure. "# " is the title heading, "## " a section
+ * heading, "- " a list item (indented lines stay in it), "---" a rule, and other lines paragraphs.
+ * Every piece of text is escaped: agent text is shown as text, never run or read as markup.
+ */
+export function renderDraftHtml(result, item = {}, meta = {}) {
+  const lines = renderDraftFile(result, item, meta).split('\n');
+  const out = [];
+  let para = [];
+  let list = null;
+  const flushPara = () => {
+    if (para.length) out.push(`<p>${para.map(escapeHtml).join('<br>')}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (list) out.push(`<ul>${list.map((li) => `<li>${li.map(escapeHtml).join('<br>')}</li>`).join('')}</ul>`);
+    list = null;
+  };
+  for (const line of lines) {
+    if (list && line.startsWith('  ') && line.trim()) {
+      list[list.length - 1].push(line.trim());
+      continue;
+    }
+    if (line.startsWith('- ')) {
+      flushPara();
+      if (!list) list = [];
+      list.push([line.slice(2)]);
+      continue;
+    }
+    flushList();
+    if (!line.trim()) flushPara();
+    else if (line.startsWith('## ')) { flushPara(); out.push(`<h2>${escapeHtml(line.slice(3))}</h2>`); }
+    else if (line.startsWith('# ')) { flushPara(); out.push(`<h1>${escapeHtml(line.slice(2))}</h1>`); }
+    else if (line.trim() === '---') { flushPara(); out.push('<hr>'); }
+    else para.push(line);
+  }
+  flushPara();
+  flushList();
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(draftTitle(result, item))}</title></head><body>${out.join('\n')}</body></html>\n`;
+}
+
 // ---- file names (pure) ------------------------------------------------------------------------
 
 const TITLE_MAX_CHARS = 80;
