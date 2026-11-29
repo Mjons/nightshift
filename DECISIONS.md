@@ -409,3 +409,10 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - Subjects are folded into RFC 2047 encoded words of at most 39 bytes, so even the first line stays under 78 characters.
 - `test/helpers/testdb.js` blanks `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, so tests never pick up the owner's real Google client from `.env`. Without that, the Drafts tests failed once the values were set (a Google offer took the day's one offer). `test/google.test.js` sets its own fake client.
 - The dev mock has `MOCK_GOOGLE=off|offer|on|connected|reconnect` and a fake Google consent page. Its callback, like the server's, needs no sign-in.
+
+### 70. Review fixes for the Google connection
+- Only `invalid_grant` on a refresh wipes the stored sign-in and asks for a reconnect. Any other refusal (a bad request, a changed client secret) keeps the connection and says Google could not be reached, so fixing the setup does not cost a reconnect.
+- After Disconnect, the header offers Connect Google again (it only did before the first connect).
+- When a different Google account replaces the connected one, `connection.connected` carries `replaced_email`.
+- The sign-in callback answers with `Cache-Control: no-store`.
+- Left as found by the review: the no-send test is a text scan, so it guards against an obvious send call, not a hidden one; there is no send path today. An access token fetched while a disconnect runs can stay in memory unused until the server restarts.

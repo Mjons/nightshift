@@ -68,6 +68,7 @@ const g = {
   issued: [],                  // every token and code handed out, for the leak check
   revoked: [],
   refuseRefresh: false,
+  refreshError: null,          // { status, error }: refuse a refresh with this instead
   folders: new Map(),          // id -> { name, trashed }
   docs: [],                    // { id, meta, text }
   drafts: [],                  // { raw }
@@ -116,6 +117,7 @@ async function fakeGoogle(req, res) {
       return json(res, 200, { access_token: access, expires_in: 3599, refresh_token: refresh, scope: c.scope, token_type: 'Bearer', id_token: tok('idt') });
     }
     if (f.grant_type === 'refresh_token') {
+      if (g.refreshError) return json(res, g.refreshError.status, { error: g.refreshError.error });
       if (g.refuseRefresh || !g.refresh.has(f.refresh_token)) return json(res, 400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
       const access = tok('ya29');
       g.access.add(access);
@@ -797,6 +799,23 @@ test('access tokens refresh from memory loss and from a 401, without bothering t
   g.access.clear();
   assert.equal((await api('POST', `/api/inbox/${ids.hoopsItem}/gmail-draft`, {})).status, 200);
   assert.equal(g.requests.filter((r) => r.path === '/token').length, n + 2);
+});
+
+test('a refresh refused for any reason but invalid_grant keeps the connection', async () => {
+  await switchTo(ids.hoops);
+  const conn = await one(`select * from connection where company_id = $1 and status = 'connected'`, [ids.hoops]);
+  for (const refusal of [{ status: 401, error: 'invalid_client' }, { status: 400, error: 'invalid_request' }]) {
+    g.refreshError = refusal;
+    m.google._clearTokenCache();
+    const r = await api('POST', `/api/inbox/${ids.hoopsItem}/gmail-draft`, {});
+    assert.equal(r.status, 502, JSON.stringify(refusal));
+    const after = await one('select * from connection where id = $1', [conn.id]);
+    assert.equal(after.status, 'connected', 'still connected');
+    assert.notEqual(after.refresh_token, '', 'the token is kept');
+  }
+  g.refreshError = null;
+  m.google._clearTokenCache();
+  assert.equal((await api('POST', `/api/inbox/${ids.hoopsItem}/gmail-draft`, {})).status, 200, 'works again once Google answers');
 });
 
 test('a refused refresh asks for a reconnect; Reconnect Google works and keeps the Drive folder', async () => {

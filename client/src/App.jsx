@@ -719,7 +719,7 @@ function CompanyLine({ company, google = null, onGoogle }) {
               </button>
             </>
           )}
-          {google?.unlocked && google.status === 'none' && (
+          {google?.unlocked && (google.status === 'none' || google.status === 'disconnected') && (
             <>
               <span className="brand-sep" aria-hidden="true">·</span>
               <button type="button" className="btn-link brand-google-btn" onClick={onGoogle}>

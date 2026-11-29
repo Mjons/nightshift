@@ -221,11 +221,17 @@ export async function accessToken(conn, { force = false } = {}) {
     accessTokens.set(conn.id, { token: r.body.access_token, expiresAt: Date.now() + (secs > 0 ? secs : 3600) * 1000 });
     return r.body.access_token;
   }
-  // invalid_grant: revoked, expired or the password changed. 401: the client itself is refused.
-  if (r.status === 400 || r.status === 401) {
-    console.error(`[google] refresh refused (${r.status}); the owner needs to reconnect`);
+  // Only invalid_grant means the sign-in itself is gone (revoked, expired, password changed), so
+  // only then is the stored token wiped. Any other refusal (a bad request, a changed client
+  // secret) keeps the connection: fixing the setup must not cost the owner a reconnect.
+  if (r.status === 400 && r.body?.error === 'invalid_grant') {
+    console.error('[google] refresh refused (invalid_grant); the owner needs to reconnect');
     await markNeedsReconnect(conn, 'refresh_refused');
     throw needsReconnectError();
+  }
+  if (r.status === 400 || r.status === 401) {
+    console.error(`[google] refresh refused (${r.status}); the connection is kept`);
+    throw unreachable();
   }
   console.error(`[google] refresh failed (${r.status})`);
   throw unreachable();
@@ -436,7 +442,12 @@ export async function finishConnect({ state, code, error }) {
     await logEvent({
       company_id: company.id, actor_type: 'member', actor_id: claimed.member_id,
       kind: 'connection.connected', subject_type: 'connection', subject_id: row.id,
-      details: { provider: PROVIDER, account_email: email, reconnected: Boolean(prev) },
+      details: {
+        provider: PROVIDER, account_email: email, reconnected: Boolean(prev),
+        // A different account replacing the old one is said plainly in the log.
+        ...(prev && prev.account_email && prev.account_email.toLowerCase() !== email.toLowerCase()
+          ? { replaced_email: prev.account_email } : {}),
+      },
     }, client);
     return { id: row.id, prev };
   });
