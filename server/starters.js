@@ -151,7 +151,9 @@ export function parseStarter(raw, { file = null } = {}) {
   if (!r.success) {
     const first = r.error.issues[0];
     const at = where(first);
-    throw new StarterError(`Starter ${name}: ${at ? `${at}: ` : ''}${first.message}.`.replace(/\.\.$/, '.'));
+    // "expected string, received undefined" is a field that is not there. Say that.
+    const what = /received undefined/.test(first.message) ? 'is missing' : first.message;
+    throw new StarterError(`Starter ${name}: ${at ? `${at}: ` : ''}${what}.`.replace(/\.\.$/, '.'));
   }
   if (file && r.data.key !== path.basename(file, '.json')) {
     throw new StarterError(`Starter ${name}: key "${r.data.key}" must match the file name.`);
