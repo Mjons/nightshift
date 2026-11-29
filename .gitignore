@@ -9,3 +9,4 @@ client/dist/
 .devclock.json
 workspace/*
 !workspace/README.md
+exports/

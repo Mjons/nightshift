@@ -8,6 +8,8 @@ import { grantFromOffer } from '../flow/keyring.js';
 
 export const EFFECTS = Object.freeze({
   load_map: { accept: onLoadMapUnlocked, tweak_fields: [] },
+  // The Drafts list only opens a panel: every draft is already in the database.
+  drafts: { accept: null, tweak_fields: [] },
   // Naming the specialist is the point of the offer, so the name is required.
   roster: {
     accept: createSpecialist,
@@ -20,4 +22,7 @@ export const EFFECTS = Object.freeze({
     tweak_fields: [{ key: 'days', label: 'Days', type: 'int', min: 1, max: 30 }],
   },
   scoreboard: { accept: null, tweak_fields: [] },
+  // Gmail and Drive: accepting unlocks it; the client then starts Google's sign-in, which needs the
+  // owner's own browser. Nothing connects until the owner signs in at Google.
+  google: { accept: null, tweak_fields: [] },
 });

@@ -22,8 +22,13 @@ const STOP_GRACE_MS = 2_000;
  * Variables the worker must never see. The worker removes SAMPLE_DATABASE_URL itself for Claude Code.
  * KEYRING_KEY and SAMPLE_STATUS_URL are the Keyring's: only the server performs actions (decision 23),
  * so an agent process has no use for the key that unlocks grants or the status-only login.
+ * The Google client id and secret are the server's for the same reason.
  */
-export const PARENT_ONLY_ENV = Object.freeze(['DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL']);
+export const PARENT_ONLY_ENV = Object.freeze([
+  'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL',
+  // Phase 1.7: the Google OAuth client is the server's alone. No agent ever reaches Google.
+  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
+]);
 
 /** K.1: a job's own `simulate` wins; without it (old callers, tests) the environment decides. */
 export function simulatedFor(job, env = process.env) {

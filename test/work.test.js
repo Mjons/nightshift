@@ -272,10 +272,11 @@ test('daily answer with the Load Map locked: logged, noted, nothing mapped', asy
 
 test('free chat when no daily question is open: new context, reply trimmed', async () => {
   fake.chat = { reply: 'One. Two. Three. Four. Five.', unlock_request: null };
-  assert.equal((await api('POST', '/api/chief/message', { text: 'What now?' })).status, 202);
+  assert.equal((await api('POST', '/api/chief/message', { text: 'Thanks, that helps.' })).status, 202);
   await settled();
   const job = jobsOf('chief_chat').at(-1);
-  assert.equal(job.input.text, 'What now?');
+  assert.equal(job.input.text, 'Thanks, that helps.');
+  assert.equal(job.input.max_sentences, 3, 'not a question: the short cap');
   const ctx = job.input.context;
   assert.equal(ctx.day, 2);
   assert.equal(ctx.modules.load_map, 'locked');
@@ -283,9 +284,83 @@ test('free chat when no daily question is open: new context, reply trimmed', asy
   assert.equal(ctx.standing, true);
   assert.equal(ctx.load_map_counts, null);
   assert.equal(ctx.stage, 'results');
+  assert.equal(ctx.daily_question_open, false);
   const msgs = await thread();
   assert.equal(msgs.at(-1).body, 'One. Two. Three.');
   assert.equal(msgs.at(-1).author_type, 'agent');
+});
+
+test('a question gets the longer cap, the guide framework and the owner\'s situation', async () => {
+  const ten = Array.from({ length: 10 }, (_, i) => `S${i + 1}.`).join(' ');
+  fake.chat = { reply: ten, unlock_request: null };
+  assert.equal((await api('POST', '/api/chief/message', { text: 'How do I get the Trust Ladder?' })).status, 202);
+  await settled();
+  const job = jobsOf('chief_chat').at(-1);
+  const cap = mods.chat.replyCap('How do I get the Trust Ladder?');
+  assert.equal(cap, 8);
+  assert.equal(job.input.max_sentences, cap);
+  assert.equal((await thread()).at(-1).body, 'S1. S2. S3. S4. S5. S6. S7. S8.');
+  assert.ok(job.input.framework.unlocks.some((u) => u.title === 'Trust Ladder' && /five results in a row/.test(u.hint)));
+  const ctx = job.input.context;
+  assert.ok(Array.isArray(ctx.needs_you));
+  for (const i of ctx.needs_you) assert.ok(i.kind && typeof i.title === 'string');
+  assert.ok(ctx.agents.some((a) => a.role === 'chief' && a.name === 'Nova'));
+  assert.ok(ctx.agents.some((a) => a.role === 'worker' && a.rung === 'shadow'));
+  assert.equal(typeof ctx.progress.briefs_done, 'number');
+  assert.ok(ctx.progress.active_days >= 1);
+  assert.equal(typeof ctx.spend.today_usd, 'number');
+  assert.equal(typeof ctx.spend.cap_usd, 'number');
+  assert.ok(ctx.recent.length > 0 && ctx.recent.length <= 10);
+  assert.ok(ctx.recent.every((e) => typeof e.what === 'string' && /ago$/.test(e.when)));
+  // Brief events name their brief, and the briefs list matches the table (not discarded, newest first).
+  assert.ok(ctx.recent.filter((e) => e.what.startsWith('Brief')).every((e) => typeof e.about === 'string' && e.about.length > 0));
+  assert.ok(Array.isArray(ctx.briefs) && ctx.briefs.length >= 1 && ctx.briefs.length <= 5);
+  for (const b of ctx.briefs) assert.ok(typeof b.goal === 'string' && b.state !== 'discarded' && /ago$/.test(b.when));
+  assert.equal(ctx.briefs[0].goal, ctx.brief_goal);
+});
+
+test('Chief searches only when the company switch and config allow it; the switch is in the companies list', async () => {
+  const before = (await api('GET', '/api/companies')).body.companies.find((c) => c.current);
+  assert.equal(typeof before.web_search, 'boolean');
+
+  assert.equal((await api('PATCH', '/api/company', { web_search: true })).status, 200);
+  await api('POST', '/api/chief/message', { text: 'What do youth leagues usually charge?' });
+  await settled();
+  let job = jobsOf('chief_chat').at(-1);
+  assert.equal(job.input.web_search, true);
+  assert.equal(job.input.company_web_search, true);
+  assert.equal(job.input.max_web_searches, mods.chat.chiefSearch({ web_search: true }).max);
+  assert.ok(job.input.max_web_searches > 0);
+  assert.equal(job.max_turns, 6);
+
+  assert.equal((await api('PATCH', '/api/company', { web_search: false })).status, 200);
+  assert.equal((await api('GET', '/api/companies')).body.companies.find((c) => c.current).web_search, false);
+  await api('POST', '/api/chief/message', { text: 'Can you look that up?' });
+  await settled();
+  job = jobsOf('chief_chat').at(-1);
+  assert.equal(job.input.web_search, false);
+  assert.equal(job.input.company_web_search, false);
+  assert.equal(job.input.max_web_searches, 0);
+  assert.equal(job.max_turns, 2);
+  const ev = (await events('company.updated')).at(-1);
+  assert.deepEqual(ev.details.fields, ['web_search']);
+
+  assert.equal(mods.chat.chiefSearch(null).on, false);
+  await api('PATCH', '/api/company', { web_search: before.web_search });
+});
+
+test('question rules: ends in "?" routes, question words lengthen the cap', () => {
+  const { endsWithQuestion, isQuestion, replyCap } = mods.chat;
+  assert.equal(endsWithQuestion('What now?'), true);
+  assert.equal(endsWithQuestion('Is it "done?"  '), true);
+  assert.equal(endsWithQuestion('How do I approve'), false);
+  assert.equal(endsWithQuestion('I read emails. Why? Because.'), false);
+  assert.equal(isQuestion('How do I approve'), true);
+  assert.equal(isQuestion('help me understand the map'), true);
+  assert.equal(isQuestion('I answered emails all night.'), false);
+  assert.equal(isQuestion('Whatever happened, I did invoices.'), false, 'a word that starts with a question word is not one');
+  assert.equal(replyCap('I answered emails.'), 3);
+  assert.equal(replyCap('Why is the Roster locked?'), 8);
 });
 
 test('an unlock that rolls back fills nothing', async () => {
@@ -630,4 +705,26 @@ test('the work events all carry a company', async () => {
   for (const k of ['loadmap.item_added', 'loadmap.item_moved', 'loadmap.item_dropped', 'loadmap.item_handed_off', 'agent.created', 'agent.renamed']) {
     assert.ok(kinds.has(k), k);
   }
+});
+
+test('a question while the daily question is open is answered, and the daily question stays open', async () => {
+  mods.clock.setOffset(4 * DAY);
+  assert.equal(await mods.daily.askDailyQuestion(company), true);
+  const answersBefore = (await events('owner.answered')).length;
+  const loadmapBefore = jobsOf('chief_loadmap').length;
+  assert.equal((await api('POST', '/api/chief/message', { text: 'How do I approve a draft?' })).status, 202);
+  await settled();
+  const job = jobsOf('chief_chat').at(-1);
+  assert.equal(job.input.text, 'How do I approve a draft?');
+  assert.equal(job.input.context.daily_question_open, true);
+  assert.equal((await events('owner.answered')).length, answersBefore, 'not filed as the daily answer');
+  assert.equal(jobsOf('chief_loadmap').length, loadmapBefore);
+  assert.equal((await state()).day_question_open, true);
+  assert.equal((await thread()).at(-1).body, 'You said: How do I approve a draft?');
+
+  // The next plain message is the daily answer.
+  assert.equal((await api('POST', '/api/chief/message', { text: 'I sorted invoices by hand.' })).status, 202);
+  await settled();
+  assert.equal((await events('owner.answered')).length, answersBefore + 1);
+  assert.equal((await state()).day_question_open, false);
 });

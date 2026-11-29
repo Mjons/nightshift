@@ -37,6 +37,8 @@ export const ACTION_RUNGS = Object.freeze(['copilot', 'solo', 'silent']);
 
 /** Purposes that are Chief's. They always run at rung 'none', whatever the job says. */
 export const CHIEF_PURPOSES = Object.freeze(['chief_brief', 'chief_chat', 'chief_loadmap']);
+/** Chief purposes that may search the web (when the job's input says web search is on). */
+export const CHIEF_SEARCH_PURPOSES = Object.freeze(['chief_chat']);
 /** Purposes a worker runs. */
 export const WORKER_PURPOSES = Object.freeze(['applicant_review', 'general_draft']);
 
@@ -83,9 +85,15 @@ export function effectiveRung(job) {
 export function toolsFor(rung, job) {
   const none = { builtins: [], mcp: [], actions: [], allowed: [STRUCTURED_OUTPUT_TOOL] };
   const purpose = job && job.purpose;
+  const input = (job && job.input) || {};
+  // Chief's one tool: web search in chat, only when the company's Web search switch is on.
+  // Its other purposes (briefs, the Load Map) stay without tools.
+  if (rung === 'none' && CHIEF_SEARCH_PURPOSES.includes(purpose) && input.web_search === true
+      && Number.isInteger(input.max_web_searches) && input.max_web_searches > 0) {
+    return { builtins: ['WebSearch'], mcp: [], actions: [], allowed: ['WebSearch', STRUCTURED_OUTPUT_TOOL] };
+  }
   if (!WORKER_RUNGS.includes(rung) || !WORKER_PURPOSES.includes(purpose)) return none;
 
-  const input = (job && job.input) || {};
   const builtins = SHADOW_BUILTIN_TOOLS.filter((t) => t !== 'WebSearch' || input.web_search === true);
   // The general drafter reads files and searches. It has no database and no action tools.
   const mcp = purpose === 'applicant_review' ? [...DB_READ_TOOLS] : [];
@@ -129,6 +137,11 @@ export function policyFor(rung, job, opts = {}) {
   }
 
   const input = (job && job.input) || {};
+  // Chief in chat with web search on: WebSearch within its limit, no files, no folders.
+  if (rung === 'none') {
+    return { ...base, rung: 'none', allowed_tools: [...t.allowed], web_search: true, max_web_searches: input.max_web_searches };
+  }
+
   const api = platform === 'win32' ? path.win32 : path.posix;
   const dir = typeof input.sample_dir === 'string' && input.sample_dir && api.isAbsolute(input.sample_dir)
     ? api.resolve(input.sample_dir)

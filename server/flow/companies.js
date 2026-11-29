@@ -15,12 +15,13 @@ import { ensureThread, HIGH_SIGNAL_RED_LINES } from './company.js';
 import { applyCompanySetup, companyShape } from './company-setup.js';
 import { kickQueue } from './queue.js';
 
-/** Modules a fresh install starts with (migration 002, plus 003's, which 002 already lists). */
+/** Modules a fresh install starts with (migration 002, plus 003's, which 002 already lists, plus 007's drafts and 009's google). */
 export const FRESH_MODULES = Object.freeze([
   ['map', 'unlocked'],
   ['briefs', 'locked'],
   ['needs_you', 'locked'],
   ['load_map', 'locked'],
+  ['drafts', 'locked'],
   ['roster', 'locked'],
   ['coaches', 'locked'],
   ['trust_ladder', 'locked'],
@@ -28,6 +29,7 @@ export const FRESH_MODULES = Object.freeze([
   ['scoreboard', 'locked'],
   ['morning_brief', 'locked'],
   ['vacation_test', 'locked'],
+  ['google', 'locked'],
 ]);
 
 // Models and caps a fresh install seeds; config overrides them, as recovery does at every start.
@@ -133,7 +135,7 @@ async function oldestOtherActive(client, accountId, exceptId) {
 /** GET /api/companies. Active first by created_at, then archived. */
 export async function listCompanies(session) {
   const { rows } = await query(
-    `select c.id, c.name, c.description, c.template, c.archived_at, c.created_at,
+    `select c.id, c.name, c.description, c.template, c.web_search, c.archived_at, c.created_at,
             (select count(*)::int from needs_you n where n.company_id = c.id and n.state = 'open') as needs_you
        from company c
       where exists (select 1 from member m where m.company_id = c.id and m.role = 'owner' and m.account_id = $1)
@@ -143,6 +145,7 @@ export async function listCompanies(session) {
     name: r.name,
     description: r.description || '',
     template: r.template,
+    web_search: r.web_search === true,
     archived: Boolean(r.archived_at),
     current: r.id === session.company_id,
     needs_you: r.needs_you,

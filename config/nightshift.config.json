@@ -4,6 +4,13 @@
     "mode": "plan_login",
     "allow_overage": false
   },
+  "models": {
+    "allowed": [
+      { "id": "claude-opus-5-5", "label": "Opus 5.5" },
+      { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5" },
+      { "id": "claude-haiku-5-5", "label": "Haiku 5.5" }
+    ]
+  },
   "spend": {
     "company_daily_cap_usd": 10,
     "raise_step_usd": 5,
@@ -37,7 +44,10 @@
     "max_web_searches": 3
   },
   "chief": {
-    "chat_max_sentences": 3
+    "chat_max_sentences": 3,
+    "answer_max_sentences": 8,
+    "web_search": true,
+    "max_web_searches": 3
   },
   "trust": {
     "promote_streak": 5,

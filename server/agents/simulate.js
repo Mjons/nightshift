@@ -172,6 +172,10 @@ export function simulatedUnlock(text) {
   if (t.includes('scoreboard')) return 'scoreboard';
   if (t.includes('trust')) return 'trust_ladder';
   if (t.includes('specialist')) return 'roster';
+  // "Can you put this in my Gmail?", "connect my Google Drive": asking for Gmail and Drive.
+  if (/\b(gmail|google|drive)\b/.test(t)) return 'google';
+  // "Where are my drafts?", "show me all my drafts", "the drafts list": asking for the Drafts list.
+  if (/\bwhere\b.*\bdrafts?\b|\b(all|my|old|older|past|every)\s+(of\s+)?(my\s+)?drafts\b|\bdrafts\s+list\b/.test(t)) return 'drafts';
   return null;
 }
 

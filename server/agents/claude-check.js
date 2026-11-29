@@ -70,6 +70,9 @@ export function credentialFrom({ initSource, account }) {
     return { source: short(token, 60), key: true };
   }
   if (initSource === 'oauth') return { source: 'oauth', key: false };
+  // Newer Claude Code versions leave tokenSource out of the account answer. A plan name
+  // (subscriptionType) only comes with a Claude plan sign-in, and key sources were refused above.
+  if (!token && short(a.subscriptionType)) return { source: 'oauth', key: false };
   return { source: 'none', key: false };
 }
 

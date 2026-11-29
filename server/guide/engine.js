@@ -10,7 +10,7 @@ import { getCompanyById } from '../flow/company.js';
 import { badRequest, conflict, notFound } from '../routes/http.js';
 import { EFFECTS } from './effects.js';
 import { matchTrigger, kindsFor, DEFAULT_GROUP } from './triggers.js';
-import { frameworkFor, resolveSubject, makeOffer } from './offers.js';
+import { frameworkFor, resolveSubject, makeOffer, moduleAvailable } from './offers.js';
 
 const DAY_MS = 86_400_000;
 const ANSWERS = new Set(['accepted', 'tweaked', 'snoozed']);
@@ -142,6 +142,7 @@ export async function evaluate(company, opts = {}) {
     const events = await loadEvents(client, company.id, unlocks, now, tz);
 
     for (const entry of unlocks) {
+      if (!moduleAvailable(company, entry.module)) continue;
       const mod = modules[entry.module];
       const status = mod?.status || 'locked';
       if (status === 'unlocked' && !entry.repeat) continue;
@@ -309,6 +310,8 @@ export async function answerOffer({ companyId, memberId, offerId, answer, tweak 
 export async function unlockOnRequest(client, { company, module, memberId }, opts = {}) {
   const fw = opts.framework || frameworkFor(company);
   if (!(fw.unlocks || []).some((u) => u.module === module)) return false;
+  // Gmail and Drive without the Google setup (or in the High Signal sample) stays shut: chat says why.
+  if (!moduleAvailable(company, module)) return false;
   await lockGuide(client, company.id);
   const now = clockNow();
   const { rows: [mod] } = await client.query(

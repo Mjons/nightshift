@@ -8,6 +8,7 @@ import { config } from '../config.js';
 import { logEvent } from '../events/log.js';
 import { postMessage } from '../flow/company.js';
 import { eventAgent, fillSay, rungName } from './triggers.js';
+import { googleAvailable } from '../flow/google.js';
 
 const frameworks = new Map();
 
@@ -24,6 +25,17 @@ export function loadFramework(name) {
 }
 
 export const frameworkFor = (company) => loadFramework(company?.framework || config.guide?.framework);
+
+/**
+ * Whether a module can be offered or opened in this company at all. Gmail and Drive needs the
+ * one-time Google setup on this computer, and never comes to the High Signal sample. Everything
+ * else always can. A module that cannot is never offered, never opened on request and never
+ * shown as the next locked piece.
+ */
+export function moduleAvailable(company, module) {
+  if (module === 'google') return googleAvailable(company);
+  return true;
+}
 
 export const RUNGS = () => config.trust?.rungs || ['shadow', 'copilot', 'solo', 'silent'];
 
@@ -88,10 +100,17 @@ export async function resolveSubject(client, { company, entry, match, now }) {
     // Never past the top rung (silent): there is nothing left to promote to.
     if (i < 0 || i >= rungs.length - 1) return null;
     const to = rungs[i + 1];
+    // An accepted subject never comes back, so after a move down (a miss, or the owner in the
+    // agent's settings) the same rung needs a new key, or the rung could never be earned again.
+    // The key gains the number of moves down so far; with none it stays as it always was.
+    const { rows: [{ n: downs }] } = await client.query(
+      `select count(*)::int as n from event
+        where company_id = $1 and kind = 'trust.demoted' and subject_id::text = $2 and details->>'type' = $3`,
+      [cid, agent_id, type]);
     return {
       subject: { agent_id, task_type_id: tt.id, type, from: trust.rung, to },
       // The current rung is part of the key, so each promotion is its own offer.
-      subject_key: `trust_ladder:${agent_id}:${type}:${trust.rung}`,
+      subject_key: `trust_ladder:${agent_id}:${type}:${trust.rung}${downs ? `:${downs}` : ''}`,
       vars: { ...base, type: typeLabel(tt, type), agent: await agentName(client, cid, agent_id), next_rung: rungName(to) },
     };
   }

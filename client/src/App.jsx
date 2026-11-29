@@ -8,6 +8,8 @@ import Inbox from './components/Inbox.jsx';
 import ItemDetail from './components/DraftPage.jsx';
 import Thread from './components/Thread.jsx';
 import Activity from './components/Activity.jsx';
+import Drafts from './components/Drafts.jsx';
+import AgentSettings from './components/AgentSettings.jsx';
 import SpendCounter from './components/SpendCounter.jsx';
 import LoadMap from './components/LoadMap.jsx';
 import Scoreboard from './components/Scoreboard.jsx';
@@ -19,6 +21,7 @@ import ProfileMenu from './components/Profile.jsx';
 import { Moon, PersonDot } from './components/Node.jsx';
 import { setServerNow } from './time.js';
 import { reducedMotion } from './motion.js';
+import { startGoogleSignIn, takeGoogleResult } from './google.js';
 
 const DAY_QUESTION = "What did you do yesterday that you shouldn't have?";
 const WIDE_QUERY = '(min-width: 1200px)';
@@ -77,6 +80,8 @@ function sessionFlag(key, value) {
   return null;
 }
 const LIVE_STAGES = new Set(['drafting', 'working']);
+// Coming back from Google's sign-in (/?google=connected or a reason): read once, when the app loads.
+const GOOGLE_BACK = takeGoogleResult();
 
 export default function App() {
   const [state, setState] = useState(null);
@@ -86,7 +91,8 @@ export default function App() {
   const [openItemId, setOpenItemId] = useState(null);
   const [openItem, setOpenItem] = useState(null);
   const [viewBrief, setViewBrief] = useState(null);
-  const [drawer, setDrawer] = useState(null); // 'thread' | 'activity' | null
+  const [drawer, setDrawer] = useState(null); // 'thread' | 'activity' | 'drafts' | 'agent' | null
+  const [agentId, setAgentId] = useState(null); // whose settings the 'agent' drawer shows
   const [inboxDuringReview, setInboxDuringReview] = useState(false);
   const [holdBrief, setHoldBrief] = useState(null);
   const [version, setVersion] = useState(0);
@@ -94,8 +100,26 @@ export default function App() {
   const wide = useMedia(WIDE_QUERY);
   const [claudeOpen, setClaudeOpen] = useState(false);
   const [connectInfo, setConnectInfo] = useState(null);
+  const [googleNote, setGoogleNote] = useState(GOOGLE_BACK);
   const claudeChipRef = useRef(null);
   const closeClaude = useCallback(() => setClaudeOpen(false), []);
+  // Agent settings open where the agent already is (Chief on the map, a row under Working for).
+  // Clicking the same agent again closes them.
+  const agentIdRef = useRef(null);
+  const drawerRef = useRef(null);
+  drawerRef.current = drawer;
+  agentIdRef.current = agentId;
+  const closeAgent = useCallback(() => {
+    setDrawer((d) => (d === 'agent' ? null : d));
+  }, []);
+  const openAgent = useCallback((id) => {
+    if (drawerRef.current === 'agent' && agentIdRef.current === id) {
+      setDrawer(null);
+      return;
+    }
+    setAgentId(id);
+    setDrawer('agent');
+  }, []);
 
   const chiefRef = useRef(null);
   const youRef = useRef(null);
@@ -116,6 +140,7 @@ export default function App() {
     setOpenItem(null);
     setViewBrief(null);
     setDrawer(null);
+    setAgentId(null);
     setInboxDuringReview(false);
     setHoldBrief(null);
     setClaudeOpen(false);
@@ -222,6 +247,11 @@ export default function App() {
     const prev = prevModules.current;
     prevModules.current = mods;
     if (!prev) return;
+    // The Drafts list lives in a drawer: earning it (or asking Chief for it) opens the drawer.
+    if (mods.drafts === 'unlocked' && prev.drafts !== 'unlocked') {
+      setDrawer('drafts');
+      return;
+    }
     const panels = { scoreboard: '.scoreboard', keyring: '.keyring', load_map: '.loadmap' };
     const fresh = Object.keys(panels).find((m) => mods[m] === 'unlocked' && prev[m] !== 'unlocked');
     if (!fresh) return;
@@ -338,6 +368,15 @@ export default function App() {
     refresh();
   }
 
+  // Connect or Reconnect Google: off to Google's sign-in, back to "/" afterwards.
+  const connectGoogle = useCallback(async () => {
+    try {
+      await startGoogleSignIn();
+    } catch (err) {
+      setGoogleNote({ ok: false, text: err.message });
+    }
+  }, []);
+
   // After a switch (or a new company, or archiving the current one) the session is on another
   // company: start clean and fetch it all again. The stream reopens when State's company.id moves.
   const afterSwitch = useCallback(async () => {
@@ -406,6 +445,7 @@ export default function App() {
           ? { ...openItem.item, body: { ...(openItem.item.body || {}), actions: openItem.actions } }
           : openItem.item}
         task={openItem.task}
+        google={state.google || null}
         onBack={() => {
           setOpenItemId(null);
           setOpenItem(null);
@@ -484,15 +524,23 @@ export default function App() {
       ? { label: brief.goal || 'Brief', onOpen: () => setViewBrief(brief) }
       : null;
 
+  // The Drafts list: no link on screen until the module is unlocked.
+  const draftsUnlocked = state.modules?.drafts === 'unlocked';
+
   const drawerNode =
     drawer === 'thread' ? (
       <Thread messages={messages} onClose={() => setDrawer(null)} onOpenBrief={openBrief} />
     ) : drawer === 'activity' ? (
       <Activity version={version} onClose={() => setDrawer(null)} />
+    ) : drawer === 'drafts' && draftsUnlocked ? (
+      <Drafts version={version} openId={openItemId} onOpen={openItemById} onClose={() => setDrawer(null)} />
+    ) : drawer === 'agent' && agentId ? (
+      <AgentSettings key={agentId} agentId={agentId} version={version} onClose={closeAgent} onChanged={refresh} />
     ) : null;
 
   // Activity is worth a look only once the owner has answered and things started happening.
   const showActivity = state.modules?.briefs === 'unlocked';
+  const openAgentId = drawer === 'agent' ? agentId : null;
   const agentsShown = visibleAgents(state, items);
 
   return (
@@ -500,6 +548,9 @@ export default function App() {
       state={state}
       offline={offline}
       onClockMoved={refresh}
+      onGoogle={connectGoogle}
+      notice={googleNote}
+      onCloseNotice={() => setGoogleNote(null)}
       claude={
         state.claude ? (
           <ClaudeChip
@@ -534,6 +585,16 @@ export default function App() {
               Activity
             </button>
           )}
+          {draftsUnlocked && (
+            <button
+              type="button"
+              className={`btn-link mono ${drawer === 'drafts' ? 'is-on' : ''}`}
+              aria-expanded={drawer === 'drafts'}
+              onClick={() => setDrawer(drawer === 'drafts' ? null : 'drafts')}
+            >
+              Drafts
+            </button>
+          )}
         </>
       }
       profile={
@@ -541,6 +602,7 @@ export default function App() {
           name={state.account?.name || state.me?.name || ''}
           elsewhere={Number(state.companies?.needs_you_elsewhere) || 0}
           currentId={state.company?.id ?? null}
+          google={state.google || null}
           onOpen={closeClaude}
           onSwitched={afterSwitch}
           onChanged={refresh}
@@ -571,6 +633,8 @@ export default function App() {
           agents={agentsShown}
           phase0Locked={!phase1}
           onOfferDone={refresh}
+          openAgentId={openAgentId}
+          onOpenAgent={openAgent}
         />
         {rightZone && <div className="panel zone zone-right">{rightZone}</div>}
       </main>
@@ -578,7 +642,7 @@ export default function App() {
   );
 }
 
-function Shell({ state, offline, tools, children, onClockMoved, claude, claudePanel, profile }) {
+function Shell({ state, offline, tools, children, onClockMoved, claude, claudePanel, profile, onGoogle, notice, onCloseNotice }) {
   return (
     <div className="app">
       <header className="topbar">
@@ -590,7 +654,7 @@ function Shell({ state, offline, tools, children, onClockMoved, claude, claudePa
           </span>
           <span className="brand-name">Nightshift</span>
           {/* Before setup the name is only the seeded row's, so it waits until the owner has named the company. */}
-          {state.stage !== 'setup' && state.company?.name && <CompanyLine company={state.company} />}
+          {state.stage !== 'setup' && state.company?.name && <CompanyLine company={state.company} google={state.google} onGoogle={onGoogle} />}
         </div>
         <div className="topbar-right">
           {claude}
@@ -610,14 +674,21 @@ function Shell({ state, offline, tools, children, onClockMoved, claude, claudePa
         <div className="auth-warning" role="note">{state.auth.warning}</div>
       )}
       {offline && <div className="offline-bar" role="alert">{offline} Retrying.</div>}
+      {notice && (
+        <div className={`google-note ${notice.ok ? '' : 'is-bad'}`} role="status">
+          <span>{notice.text}</span>
+          <button type="button" className="btn-link mono" onClick={onCloseNotice}>Close</button>
+        </div>
+      )}
       {claudePanel}
       {children}
     </div>
   );
 }
 
-// The company's name, then a quiet line: the folder agents read and whether web search is on.
-function CompanyLine({ company }) {
+// The company's name, then a quiet line: the folder agents read, whether web search is on and,
+// once Google is open for the company, its account or the one button it needs.
+function CompanyLine({ company, google = null, onGoogle }) {
   const hasMeta = company.folder != null || company.web_search != null;
   // The default folder of a blank company is Nightshift's own workspace; the sample's default is its project folder.
   const folder =
@@ -632,6 +703,30 @@ function CompanyLine({ company }) {
           </span>
           <span className="brand-sep" aria-hidden="true">·</span>
           <span className={company.web_search ? 'is-on' : ''}>Web search {company.web_search ? 'on' : 'off'}</span>
+          {google?.status === 'connected' && (
+            <>
+              <span className="brand-sep" aria-hidden="true">·</span>
+              <span className="brand-google is-on" title={`Drafts can go to the Gmail drafts and Drive of ${google.account_email}. Nothing is ever sent.`}>
+                Google: {google.account_email}
+              </span>
+            </>
+          )}
+          {google?.status === 'needs_reconnect' && (
+            <>
+              <span className="brand-sep" aria-hidden="true">·</span>
+              <button type="button" className="btn-link brand-google-btn is-warn" onClick={onGoogle} title="Google asks you to sign in again">
+                Reconnect Google
+              </button>
+            </>
+          )}
+          {google?.unlocked && google.status === 'none' && (
+            <>
+              <span className="brand-sep" aria-hidden="true">·</span>
+              <button type="button" className="btn-link brand-google-btn" onClick={onGoogle}>
+                Connect Google
+              </button>
+            </>
+          )}
         </span>
       )}
     </div>

@@ -334,7 +334,9 @@ test('Chief purposes get no tools at any rung the job claims', () => {
       const job = { purpose, rung, input: { sample_dir: SAMPLE, applicant_id: 'app-1001', web_search: true, max_web_searches: 2 } };
       // policyFor is called with effectiveRung by the worker; check both the raw and the effective call.
       const p = policyFor(rung, job, { platform: 'linux' });
-      assert.deepEqual(p.allowed_tools, [STRUCTURED_OUTPUT_TOOL], `${purpose} ${rung}`);
+      // The one exception: Chief's chat at rung none may search the web when the job says so.
+      const want = purpose === 'chief_chat' && rung === 'none' ? ['WebSearch', STRUCTURED_OUTPUT_TOOL] : [STRUCTURED_OUTPUT_TOOL];
+      assert.deepEqual(p.allowed_tools, want, `${purpose} ${rung}`);
       check(p, 'Read', { file_path: '/a/sample/x' }, 'deny');
       check(p, ACTION, { applicant_id: 'app-1001' }, 'deny', { red: true });
     }
@@ -342,6 +344,29 @@ test('Chief purposes get no tools at any rung the job claims', () => {
   // An unknown purpose fails closed too.
   const p = policyFor('silent', { purpose: 'launch_rockets', rung: 'silent', input: { sample_dir: SAMPLE } });
   assert.deepEqual(p.allowed_tools, [STRUCTURED_OUTPUT_TOOL]);
+});
+
+test('Chief chat web search: only with web_search on, within its limit, nothing else', () => {
+  const job = (input) => ({ purpose: 'chief_chat', rung: 'none', input });
+  const on = policyFor('none', job({ web_search: true, max_web_searches: 2 }), { platform: 'linux' });
+  assert.deepEqual(on.allowed_tools, ['WebSearch', STRUCTURED_OUTPUT_TOOL]);
+  assert.equal(on.web_search, true);
+  assert.equal(on.max_web_searches, 2);
+  assert.deepEqual(on.read_dirs, []);
+  check(on, 'WebSearch', { query: 'youth basketball leagues near Portland' }, 'allow');
+  check(on, 'WebSearch', {}, 'deny');
+  on.web_searches = 2;
+  check(on, 'WebSearch', { query: 'q' }, 'deny', { red: false });
+  check(on, 'Read', { file_path: '/a/sample/x' }, 'deny');
+  check(on, 'WebFetch', { url: 'https://example.com' }, 'deny', { red: true });
+  check(on, 'Bash', { command: 'ls' }, 'deny', { red: true });
+  check(on, 'mcp__x__send_email', {}, 'deny', { red: true });
+  // Off, or no limit given: no tools at all.
+  for (const input of [{ web_search: false, max_web_searches: 2 }, {}, { web_search: 'true', max_web_searches: 2 }]) {
+    assert.deepEqual(policyFor('none', job(input), { platform: 'linux' }).allowed_tools, [STRUCTURED_OUTPUT_TOOL]);
+  }
+  const noMax = policyFor('none', job({ web_search: true }), { platform: 'linux' });
+  check(noMax, 'WebSearch', { query: 'q' }, 'deny');
 });
 
 test('summarizeInput for the action tool is the applicant id only', () => {

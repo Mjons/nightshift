@@ -4,7 +4,7 @@ import { query } from '../db/pool.js';
 import { now as clockNow, dayKey, daysBetween, devClockEnabled } from '../clock.js';
 import { EFFECTS } from './effects.js';
 import { currentOffer, safeZone } from './engine.js';
-import { frameworkFor } from './offers.js';
+import { frameworkFor, moduleAvailable } from './offers.js';
 import { computeScore } from './score.js';
 import { bossShape, bossStatus, bossAvailable, latestBoss } from './boss.js';
 
@@ -47,7 +47,7 @@ export async function guideState(company, session, base) {
   const startTs = ownerStart.rows[0]?.ts;
   const day = startTs ? Math.max(1, daysBetween(dayKey(tz, new Date(startTs)), today) + 1) : 1;
   const entryFor = (m) => (fw.unlocks || []).find((u) => u.module === m);
-  const nextEntry = (fw.unlocks || []).find((u) => (modules[u.module] || 'locked') === 'locked');
+  const nextEntry = (fw.unlocks || []).find((u) => (modules[u.module] || 'locked') === 'locked' && moduleAvailable(company, u.module));
 
   return {
     day,

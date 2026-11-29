@@ -46,9 +46,10 @@ export function AgentSquare({ size = 12, className = '' }) {
 }
 
 // A node on the map. `kind` decides the shape and colour.
-export const Node = forwardRef(function Node({ kind, label, name, dim, status, pulseKey }, ref) {
-  return (
-    <div className={`node node-${kind} ${dim ? 'is-dim' : ''}`} ref={ref}>
+// With `onOpen` the node is one button (Chief's moon and name open its settings).
+export const Node = forwardRef(function Node({ kind, label, name, dim, status, pulseKey, onOpen, open }, ref) {
+  const inner = (
+    <>
       <div className="node-shape">
         {kind === 'chief' && status === 'drafting' && <span className="orbit" aria-hidden="true" />}
         {pulseKey ? <span key={pulseKey} className="land-pulse" aria-hidden="true" /> : null}
@@ -56,6 +57,17 @@ export const Node = forwardRef(function Node({ kind, label, name, dim, status, p
       </div>
       <div className="node-label mono">{label}</div>
       <div className={`node-name ${name ? '' : 'is-empty'}`}>{name || 'Unnamed'}</div>
+    </>
+  );
+  return (
+    <div className={`node node-${kind} ${dim ? 'is-dim' : ''} ${open ? 'is-open' : ''}`} ref={ref}>
+      {onOpen ? (
+        <button type="button" className="node-open" onClick={onOpen} aria-expanded={Boolean(open)} aria-label={`${name || label}: settings`}>
+          {inner}
+        </button>
+      ) : (
+        inner
+      )}
     </div>
   );
 });

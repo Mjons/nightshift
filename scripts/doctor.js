@@ -215,6 +215,16 @@ async function checkClaudeLogin(keyOk) {
   line(bad, 'Claude login', `the test call failed: ${redact(c.message)}${source}`);
 }
 
+// Gmail and Drive (Phase 1.7). Only whether the values are there: never the values themselves.
+function checkGoogle() {
+  const id = Boolean(String(process.env.GOOGLE_CLIENT_ID || '').trim());
+  const secret = Boolean(String(process.env.GOOGLE_CLIENT_SECRET || '').trim());
+  const said = `GOOGLE_CLIENT_ID ${id ? 'set' : 'not set'}, GOOGLE_CLIENT_SECRET ${secret ? 'set' : 'not set'}.`;
+  if (id && secret) line('OK', 'Google', `${said} Gmail drafts and Save to Drive can be offered.`);
+  else if (!id && !secret) line('OK', 'Google', `${said} Optional. See docs/google-setup.md to turn on Gmail drafts and Save to Drive.`);
+  else line('WARN', 'Google', `${said} Both are needed. See docs/google-setup.md.`);
+}
+
 async function main() {
   console.log('Nightshift doctor\n');
   checkOs();
@@ -225,6 +235,7 @@ async function main() {
   await checkEnvAndDb();
   const keyOk = checkApiKey();
   checkSimulate();
+  checkGoogle();
   await checkClaudeLogin(keyOk);
   console.log(failed ? '\nSomething needs fixing. See the FAIL and MISSING lines above.' : '\nAll required checks passed.');
   process.exit(failed ? 1 : 0);

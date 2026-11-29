@@ -40,12 +40,17 @@ Approving a page approves the draft, not the applicant. Nothing is sent to anyon
 Nothing new shows on day 1. From day 2, Chief makes at most one offer a day, and each one unlocks the next piece:
 
 1. **Load Map.** Everything still on you, sorted into keep or hand off. Hand an item off and the Drafter writes a first draft.
-2. **Roster.** After five hand-offs of one kind, you name a specialist for it.
-3. **Trust Ladder.** Five untouched approvals in a row earns a promotion: Shadow, Co-pilot, Solo, Silent. One edit or send-back drops a rung.
-4. **Keyring.** From Co-pilot up, an agent can ask to mark an applicant reviewed. The first time that needs access, Chief asks you for a scoped grant (status only, 7 days). Agents never hold the login; Nightshift does the change itself.
-5. **Scoreboard.** After seven active days: the week's score and your first afternoon offline.
+2. **Drafts.** After four finished drafts (approved as is or with your edits): one list of every draft, with search and filters. A Drafts link appears in the header.
+3. **Roster.** After five hand-offs of one kind, you name a specialist for it.
+4. **Trust Ladder.** Five untouched approvals in a row earns a promotion: Shadow, Co-pilot, Solo, Silent. One edit or send-back drops a rung.
+5. **Keyring.** From Co-pilot up, an agent can ask to mark an applicant reviewed. The first time that needs access, Chief asks you for a scoped grant (status only, 7 days). Agents never hold the login; Nightshift does the change itself.
+6. **Scoreboard.** After seven active days: the week's score and your first afternoon offline.
 
-Chief asks the daily question again each morning. Ask Chief for any piece by name to unlock it early. Two invented applicants arrive in the sample data each day.
+Every draft page, from the first draft, has **Copy** (the draft as plain text) and **Save to folder** (a .md file in `nightshift-drafts` inside your company's own folder, where its agents can read it later; with no folder of its own, and for High Signal, in Nightshift's own `exports` folder, which agents never read and which is never the High Signal folder). The page shows the full path. Nothing is overwritten and nothing is sent anywhere.
+
+Click Chief, or an agent's row under "Working for", to open its settings: rename it, pick its model (Opus 5.5, Sonnet 5.5 or Haiku 5.5), see its tools, today's spend and its playbook, add or remove your own rules for it, remove a wrong lesson, and (once the Trust Ladder is open) move it down a rung. When you send a draft back, **Always do this** keeps your note as a standing rule for that agent on that kind of work.
+
+Chief asks the daily question again each morning. Ask Chief for any piece by name to unlock it early. You can also ask Chief anything about the app or what to do next; end it with a question mark if the morning question is still waiting, so it is not taken as your answer. Two invented applicants arrive in the sample data each day.
 
 To try the week in minutes, add `NIGHTSHIFT_DEV_CLOCK=1` to `.env`. A DEV CLOCK control appears in the header (+4 h, +1 day). Remove the line for real use.
 

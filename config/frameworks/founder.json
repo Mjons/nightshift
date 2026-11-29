@@ -21,6 +21,18 @@
       "cta": "Show me"
     },
     {
+      "module": "drafts",
+      "kind": "unlock",
+      "title": "Drafts",
+      "hint": "Unlocks when four of your drafts are finished (approved as is or with your edits).",
+      "when": {
+        "event": ["result.approved_untouched", "result.approved_edited"],
+        "count": 4
+      },
+      "say": "You have {count} finished drafts. Want one place to find them?",
+      "cta": "Show me"
+    },
+    {
       "module": "roster",
       "kind": "specialist",
       "title": "Roster",
@@ -72,6 +84,18 @@
       },
       "say": "Week one: {count} tasks moved off you so far. Ready for one afternoon offline?",
       "cta": "I'm in"
+    },
+    {
+      "module": "google",
+      "kind": "unlock",
+      "title": "Gmail and Drive",
+      "hint": "Unlocks after you copy or save three drafts.",
+      "when": {
+        "event": ["draft.copied", "draft.exported"],
+        "count": 3
+      },
+      "say": "You've copied or saved {count} drafts. Want them to go straight into your Gmail drafts or Drive?",
+      "cta": "Connect Google"
     }
   ]
 }

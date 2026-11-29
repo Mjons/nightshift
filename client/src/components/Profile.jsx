@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../api.js';
 import { CompanyAccess, CompanyBasics, useCompanyForm } from './CompanyFields.jsx';
+import { startGoogleSignIn } from '../google.js';
 
 // The profile picture menu (CONTRACTS.md M.7): companies, a new one, managing them, signing out.
 
@@ -31,7 +32,7 @@ function needsLabel(n) {
 
 // ---------- the avatar and its menu ----------
 
-export default function ProfileMenu({ name, elsewhere = 0, currentId, onOpen, onSwitched, onChanged, onSignOut }) {
+export default function ProfileMenu({ name, elsewhere = 0, currentId, google = null, onOpen, onSwitched, onChanged, onSignOut }) {
   const [open, setOpen] = useState(false);
   const [list, setList] = useState(null); // null until the first fetch answers
   const [error, setError] = useState('');
@@ -254,6 +255,7 @@ export default function ProfileMenu({ name, elsewhere = 0, currentId, onOpen, on
       {modal === 'manage' && (
         <ManageCompanies
           currentId={currentId}
+          google={google}
           returnFocusRef={btnRef}
           onClose={() => setModal(null)}
           onSwitched={onSwitched}
@@ -406,7 +408,7 @@ function NewCompanyModal({ onClose, onCreated, returnFocusRef }) {
 
 // ---------- Manage companies ----------
 
-function ManageCompanies({ currentId, onClose, onSwitched, onChanged, returnFocusRef }) {
+function ManageCompanies({ currentId, google = null, onClose, onSwitched, onChanged, returnFocusRef }) {
   const [list, setList] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(''); // `${action}:${id}`
@@ -539,6 +541,19 @@ function ManageCompanies({ currentId, onClose, onSwitched, onChanged, returnFocu
             </button>
           </div>
         )}
+        {cur && !confirming && (
+          <WebSearchSwitch key={`${c.id}:${c.web_search}`} company={c} disabled={Boolean(busy)} onSaved={async (on) => {
+            await onChanged?.();
+            await load();
+            setStatus(on ? 'Web search is on. Agents and Chief can search the web.' : 'Web search is off.');
+          }} />
+        )}
+        {cur && !confirming && google && (google.unlocked || google.status !== 'none') && (
+          <GoogleRow google={google} disabled={Boolean(busy)} onChanged={async (text) => {
+            await onChanged?.();
+            setStatus(text);
+          }} />
+        )}
         {err && <p className="mc-error" role="alert">{err}</p>}
       </li>
     );
@@ -590,6 +605,145 @@ function ManageCompanies({ currentId, onClose, onSwitched, onChanged, returnFocu
         <p className="mc-status" role="status">{status}</p>
       </div>
     </Modal>
+  );
+}
+
+// Web search for the current company (PATCH /api/company { web_search }). Saves on change.
+function WebSearchSwitch({ company, disabled, onSaved }) {
+  const [on, setOn] = useState(company.web_search === true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const hint = useId();
+
+  async function change(e) {
+    const next = e.target.checked;
+    if (saving) return;
+    setOn(next);
+    setSaving(true);
+    setError('');
+    try {
+      await api.patchCompany({ web_search: next });
+      await onSaved(next);
+    } catch (err) {
+      setOn(!next);
+      setError(plainError(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="mc-web">
+      <label className="switch-row">
+        <input
+          type="checkbox"
+          className="switch-input"
+          role="switch"
+          checked={on}
+          onChange={change}
+          disabled={disabled || saving}
+          aria-describedby={hint}
+        />
+        <span className="switch" aria-hidden="true" />
+        <span className="field-label mono switch-label">Web search</span>
+        <span className={`switch-state mono ${on ? 'is-on' : ''}`}>{saving ? 'Saving' : on ? 'On' : 'Off'}</span>
+      </label>
+      <span id={hint} className="field-hint">
+        Lets agents and Chief search the web. Searches send words to a search engine. Leave off if your work involves private people or children.
+      </span>
+      {error && <p className="mc-error" role="alert">{error}</p>}
+    </div>
+  );
+}
+
+// Gmail and Drive for the current company: Connect, Reconnect, Disconnect. Disconnect asks first,
+// in the page. Only shown once the piece is open (or a connection was made before).
+function GoogleRow({ google, disabled, onChanged }) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const keepRef = useRef(null);
+  const hint = useId();
+
+  useEffect(() => {
+    if (confirm) keepRef.current?.focus();
+  }, [confirm]);
+
+  async function connect() {
+    if (busy) return;
+    setBusy('connect');
+    setError('');
+    try {
+      await startGoogleSignIn();
+    } catch (err) {
+      setError(plainError(err));
+      setBusy('');
+    }
+  }
+
+  async function disconnect() {
+    if (busy) return;
+    setBusy('disconnect');
+    setError('');
+    try {
+      await api.googleDisconnect();
+      setConfirm(false);
+      await onChanged('Google is disconnected. Nightshift forgot the sign-in and asked Google to cancel it.');
+    } catch (err) {
+      setError(plainError(err));
+    } finally {
+      setBusy('');
+    }
+  }
+
+  const connected = google.status === 'connected';
+  const reconnect = google.status === 'needs_reconnect';
+  const line = connected
+    ? `Google: ${google.account_email}`
+    : reconnect
+      ? `Google asks you to sign in again${google.account_email ? ` (${google.account_email})` : ''}.`
+      : 'Google: not connected';
+
+  return (
+    <div className="mc-web mc-google">
+      <div className="mc-google-row">
+        <span className="field-label mono mc-google-line" id={hint}>{line}</span>
+        {!confirm && (
+          <div className="mc-actions">
+            {(reconnect || !connected) && (
+              <button type="button" className="btn-link mono" disabled={disabled || Boolean(busy)} onClick={connect} aria-describedby={hint}>
+                {busy === 'connect' ? 'Opening Google' : reconnect ? 'Reconnect Google' : 'Connect Google'}
+              </button>
+            )}
+            {(connected || reconnect) && (
+              <button type="button" className="btn-link mono mc-archive" disabled={disabled || Boolean(busy)} onClick={() => { setError(''); setConfirm(true); }}>
+                Disconnect
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {confirm ? (
+        <div className="mc-confirm" role="group" aria-label="Disconnect Google?">
+          <p className="mc-confirm-text">
+            Disconnect Google? Nightshift forgets the sign-in and asks Google to cancel it. Drafts and docs already in Gmail or Drive stay there.
+          </p>
+          <div className="mc-actions">
+            <button type="button" className="btn btn-secondary btn-small" disabled={Boolean(busy)} onClick={disconnect}>
+              {busy === 'disconnect' ? 'Disconnecting' : 'Disconnect'}
+            </button>
+            <button type="button" className="btn-link mono" ref={keepRef} disabled={Boolean(busy)} onClick={() => setConfirm(false)}>
+              Keep it
+            </button>
+          </div>
+        </div>
+      ) : (
+        <span className="field-hint">
+          Put in Gmail drafts and Save to Drive on draft pages. Nothing is ever sent. Applicant pages never go to Google.
+        </span>
+      )}
+      {error && <p className="mc-error" role="alert">{error}</p>}
+    </div>
   );
 }
 

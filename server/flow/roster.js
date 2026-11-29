@@ -11,16 +11,21 @@ import { usesSampleData } from './company.js';
 export const NAME_MAX = 24;
 const CONTROL = /[\u0000-\u001F\u007F]/;
 
-/** Checks a specialist name: 1 to 24 characters, one line, not used by another agent here (any case). */
-export async function checkName(client, companyId, raw, exceptAgentId = null) {
-  if (typeof raw !== 'string') throw badRequest('Give your specialist a name.');
+/**
+ * Checks an agent name: 1 to 24 characters, one line, not used by another agent here (any case).
+ * The Roster counts retired agents too; renaming in agent settings (activeOnly) counts only the
+ * agents the owner can see, so a hidden retired agent never blocks a name.
+ */
+export async function checkName(client, companyId, raw, exceptAgentId = null, { activeOnly = false, empty = 'Give your specialist a name.' } = {}) {
+  if (typeof raw !== 'string') throw badRequest(empty);
   const name = raw.trim();
-  if (!name) throw badRequest('Give your specialist a name.');
+  if (!name) throw badRequest(empty);
   if (name.length > NAME_MAX) throw badRequest(`A name can be at most ${NAME_MAX} characters.`);
   if (CONTROL.test(name)) throw badRequest('That name has characters that are not allowed.');
   const { rows } = await client.query(
-    `select 1 from agent where company_id = $1 and lower(name) = lower($2) and ($3::uuid is null or id <> $3) limit 1`,
-    [companyId, name, exceptAgentId]);
+    `select 1 from agent where company_id = $1 and lower(name) = lower($2) and ($3::uuid is null or id <> $3)
+        and (not $4::boolean or not retired) limit 1`,
+    [companyId, name, exceptAgentId, activeOnly]);
   if (rows.length) throw badRequest('Another agent already has that name.');
   return name;
 }

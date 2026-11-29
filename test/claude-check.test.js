@@ -59,6 +59,14 @@ test('light: a plan login with an email is connected, and no prompt is ever sent
   assert.equal(sdk.calls.options.model, undefined, 'no model named: nothing is asked');
 });
 
+test('light: a plan account with no tokenSource field is connected', async () => {
+  const sdk = fakeSdk({ account: { email: 'owner@example.com', subscriptionType: 'max', apiProvider: 'firstParty' } });
+  const r = await run(sdk);
+  assert.equal(r.structured.state, 'connected');
+  assert.equal(r.structured.source, 'oauth');
+  assert.equal(credentialFrom({ account: { subscriptionType: 'max', apiKeySource: 'ANTHROPIC_API_KEY' } }).key, true);
+});
+
 test('light: no credential is not_signed_in', async () => {
   const sdk = fakeSdk({ account: { tokenSource: 'none', apiProvider: 'firstParty' } });
   const r = await run(sdk);

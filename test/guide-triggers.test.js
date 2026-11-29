@@ -1,7 +1,7 @@
 // Pure tests: the framework's trigger rules over hand-made event rows. No database.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchTrigger, fillSay, groupOf, kindsFor, rungName } from '../server/guide/triggers.js';
+import { matchTrigger, fillSay, groupOf, kindsFor, eventKinds, rungName } from '../server/guide/triggers.js';
 import { scoreFromRows, shiftDay } from '../server/guide/score.js';
 import { validateTweak } from '../server/guide/engine.js';
 import { EFFECTS } from '../server/guide/effects.js';
@@ -112,6 +112,39 @@ test('keyring groups by agent and action', () => {
   assert.deepEqual(m.map((x) => x.key), ['a1:mark_reviewed', 'a2:mark_reviewed']);
   assert.equal(groupOf({ details: { agent_id: 'a1' } }, 'agent+action'), null);
   assert.deepEqual(kindsFor({ event: 'x', streak: 2 }).slice(0, 2), ['x', 'result.approved_edited']);
+});
+
+test('event as a list: either kind counts toward one total (the Drafts rule)', () => {
+  const when = { event: ['result.approved_untouched', 'result.approved_edited'], count: 4 };
+  assert.deepEqual(eventKinds(when), ['result.approved_untouched', 'result.approved_edited']);
+  assert.deepEqual(kindsFor(when), ['result.approved_untouched', 'result.approved_edited']);
+  assert.deepEqual(eventKinds({ event: 'x' }), ['x']);
+  assert.deepEqual(eventKinds({ event: ['x', '', null, 3] }), ['x']);
+  assert.deepEqual(eventKinds({}), []);
+  assert.deepEqual(matchTrigger({ event: [], count: 1 }, [ev('x', '2026-12-01')], { today: '2026-12-01', timeZone: TZ }), []);
+
+  const d = { agent_id: 'a1', type: 'general' };
+  const rows = [
+    ev('result.approved_untouched', '2026-12-01', d),
+    ev('result.sent_back', '2026-12-01', d), // a send-back is not a finished draft
+    ev('result.approved_edited', '2026-12-01', d),
+    ev('result.approved_untouched', '2026-12-01', { agent_id: 'a2', type: 'applicant_review' }),
+  ];
+  assert.equal(matchTrigger(when, rows, { today: '2026-12-01', timeZone: TZ }).length, 0, 'three are not enough');
+  rows.push(ev('result.approved_edited', '2026-12-02', d));
+  rows.push(ev('result.approved_untouched', '2026-12-02', d));
+  const m = matchTrigger(when, rows, { today: '2026-12-02', timeZone: TZ });
+  assert.equal(m.length, 1, 'no `same`: every agent and type in one group');
+  assert.equal(m[0].count, 5);
+  assert.equal(m[0].threshold.id, rows[4].id, 'the fourth finished draft earned it');
+  assert.equal(m[0].latest.id, rows[5].id);
+  // A plain string still means exactly that one kind.
+  assert.equal(matchTrigger({ event: 'result.approved_edited', count: 2 }, rows, { today: '2026-12-02', timeZone: TZ })[0].count, 2);
+  // day.active inside a list still counts member activity.
+  const active = matchTrigger({ event: ['day.active'], distinct_days: 2 },
+    [ev('chief.named', '2026-12-01', {}, { actor_type: 'member' }), ev('x', '2026-12-02', {}, { actor_type: 'member' })],
+    { today: '2026-12-02', timeZone: TZ });
+  assert.equal(active[0].days, 2);
 });
 
 test('fillSay fills known placeholders and leaves unknown ones', () => {

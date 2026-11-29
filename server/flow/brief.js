@@ -15,6 +15,7 @@ import { runAgent, plainError } from './runs.js';
 import { validateBriefDraft, BRIEF_FIELDS } from './shapes.js';
 import { kickQueue, maybeCompleteBrief } from './queue.js';
 import { track } from './background.js';
+import { chiefRules } from './rules.js';
 
 export const LINES = {
   answered: "Let's hand that off. I'll draft the brief.",
@@ -255,6 +256,8 @@ async function briefInput(company, chief, owner, brief) {
     // Phase 0 name for the same field. Kept until the Chief prompt reads `task` (Worker 3), then remove.
     day_one_task: task,
     worker_name: fallbackWorker,
+    // The owner's standing rules for Chief (Phase 1.6), passed as data.
+    rules: await chiefRules(company.id, chief.id),
   };
   if (item) input.item = { title: item.title, detail: item.detail || '' };
   return input;

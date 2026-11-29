@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  chiefSystemPrompt, chiefBriefPrompt, chiefChatPrompt, chiefLoadMapPrompt, asData,
+  chiefSystemPrompt, chiefBriefPrompt, chiefChatPrompt, chiefLoadMapPrompt, asData, renderOwnerRules,
 } from '../chief/prompts.js';
 import { effectiveRung, ACTION_RUNGS } from './rungs.js';
 
@@ -70,6 +70,7 @@ export function markReviewedParagraph(applicantId) {
 
 export function applicantReviewPrompt(input = {}, { rung = 'shadow' } = {}) {
   const lessons = renderLessons(input.lessons);
+  const rules = renderOwnerRules(input.rules);
   const action = ACTION_RUNGS.includes(rung) ? `\n\n${markReviewedParagraph(input.applicant_id)}` : '';
   return `Prepare the review page for applicant id: ${clip(input.applicant_id, 100)}
 (${clip(input.applicant_label, 120)})
@@ -78,7 +79,7 @@ Your working folder is the High Signal project folder. entry-rules.md is in it.
 ${searchLine(input)}
 
 ${briefBlock(input.brief)}
-${lessons ? `\n${lessons}\n` : ''}${action}
+${lessons ? `\n${lessons}\n` : ''}${rules ? `\n${rules}\n` : ''}${action}
 
 Follow your playbook. Finish with the page in the required format.`;
 }
@@ -86,6 +87,7 @@ Follow your playbook. Finish with the page in the required format.`;
 export function generalDraftPrompt(input = {}) {
   const item = input.item && typeof input.item === 'object' ? input.item : {};
   const lessons = renderLessons(input.lessons);
+  const rules = renderOwnerRules(input.rules);
   return `Draft this for the owner:
 <item>
 Title: ${asData(String(item.title ?? '').replace(/\s+/g, ' ').trim(), 200)}
@@ -96,7 +98,7 @@ Your working folder holds the files you may read. You may read nothing outside i
 ${searchLine(input)}
 
 ${briefBlock(input.brief)}
-${lessons ? `\n${lessons}\n` : ''}
+${lessons ? `\n${lessons}\n` : ''}${rules ? `\n${rules}\n` : ''}
 Follow your playbook. Finish with the draft in the required format.`;
 }
 

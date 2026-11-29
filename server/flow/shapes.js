@@ -35,7 +35,7 @@ export function validateBriefDraft(raw) {
 }
 
 /** Modules Chief may unlock early when the owner plainly asks for one (Principle 7). */
-export const UNLOCKABLE = Object.freeze(['load_map', 'roster', 'trust_ladder', 'keyring', 'scoreboard']);
+export const UNLOCKABLE = Object.freeze(['load_map', 'drafts', 'roster', 'trust_ladder', 'keyring', 'scoreboard', 'google']);
 
 /**
  * ChatReply { reply, unlock_request }. An unknown or missing unlock_request becomes null: a

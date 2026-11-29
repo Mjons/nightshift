@@ -67,15 +67,18 @@ export async function promote(client, { company, offer, tweak, memberId }) {
  * One miss: down one rung (not below shadow), streak and sample counter to 0. trust.demoted is
  * logged only when the rung actually moved. -> { from, to } or null when there is no trust row.
  */
-export async function demote(client, { companyId, agentId, taskTypeId, reason }) {
+export async function demote(client, { companyId, agentId, taskTypeId, reason, memberId = null }) {
   const row = await lockTrust(client, companyId, agentId, taskTypeId);
   if (!row) return null;
   const to = prevRung(row.rung);
   await client.query(
     `update trust set rung = $2, streak = 0, since_sample = 0, updated_at = $3 where id = $1`, [row.id, to, now()]);
   if (to !== row.rung) {
+    // reason 'owner': the owner moved it down in the agent's settings, so the owner is the actor.
+    const byOwner = reason === 'owner';
     await logEvent({
-      company_id: companyId, actor_type: 'system', kind: 'trust.demoted', subject_type: 'agent', subject_id: agentId,
+      company_id: companyId, actor_type: byOwner ? 'member' : 'system', actor_id: byOwner ? memberId : null,
+      kind: 'trust.demoted', subject_type: 'agent', subject_id: agentId,
       details: { type: row.type_key, from: row.rung, to, reason },
     }, client);
     // Say why in the thread: a rung that just drops with no word reads like a bug.
@@ -84,7 +87,7 @@ export async function demote(client, { companyId, agentId, taskTypeId, reason })
          from agent a join agent c on c.company_id = a.company_id and c.kind = 'chief'
         where a.id = $1`, [agentId]);
     if (names?.chief_id) {
-      const why = reason === 'sent_back' ? 'you sent one back' : 'you edited one';
+      const why = byOwner ? 'you moved it down' : reason === 'sent_back' ? 'you sent one back' : 'you edited one';
       const label = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
       await postMessage(client, {
         companyId, authorType: 'agent', authorId: names.chief_id, kind: 'notice',
@@ -100,6 +103,18 @@ export async function bumpStreak(client, { companyId, agentId, taskTypeId }) {
   await client.query(
     `update trust set streak = streak + 1, updated_at = $4 where company_id = $1 and agent_id = $2 and task_type_id = $3`,
     [companyId, agentId, taskTypeId, now()]);
+}
+
+/**
+ * The owner moves a worker down one rung for one kind of work, from its settings. It only takes
+ * power away: there is no owner move up (promotion is earned through the Trust Ladder offer).
+ * -> { from, to }. 409 when it is already at the bottom rung.
+ */
+export async function demoteByOwner(client, { companyId, agentId, taskTypeId, memberId }) {
+  const row = await lockTrust(client, companyId, agentId, taskTypeId);
+  if (!row) throw new HttpError(404, 'not_found', 'This agent does not do that kind of work.');
+  if (RUNGS.indexOf(row.rung) <= 0) throw conflict('bottom_rung', 'It is already on the bottom rung, Shadow.');
+  return demote(client, { companyId, agentId, taskTypeId, reason: 'owner', memberId });
 }
 
 /** Pushes one lesson onto the agent's list, keeping the last ten. */

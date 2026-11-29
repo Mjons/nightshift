@@ -28,9 +28,21 @@ export const EVENT_LABEL = {
   'agent.run.failed': 'Run failed',
   'agent.created': 'Specialist created',
   'agent.renamed': 'Agent renamed',
+  'agent.updated': 'Agent model changed',
+  'agent.rule_added': 'Standing rule added',
+  'agent.rule_removed': 'Standing rule removed',
+  'agent.lesson_removed': 'Lesson removed',
   'tool.called': 'Tool used',
   'tool.denied': 'Tool refused',
   'draft.delivered': 'Draft delivered',
+  'draft.exported': 'Draft saved to folder',
+  'draft.copied': 'Draft copied',
+  'draft.gmail_drafted': 'Draft put in Gmail drafts',
+  'draft.drive_saved': 'Draft saved to Drive',
+  'connection.connected': 'Google connected',
+  'connection.disconnected': 'Google disconnected',
+  'connection.needs_reconnect': 'Google needs a reconnect',
+  'connection.failed': 'Google sign-in did not finish',
   'result.approved_untouched': 'Approved as is',
   'result.approved_edited': 'Approved with edits',
   'result.sent_back': 'Sent back',
@@ -65,17 +77,21 @@ export const EVENT_LABEL = {
 };
 
 const RUNG = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
+const MODEL_LABEL = { 'claude-opus-5-5': 'Opus 5.5', 'claude-sonnet-5-5': 'Sonnet 5.5', 'claude-haiku-5-5': 'Haiku 5.5' };
 
 // A few kinds read better with one detail added.
 function eventText(e) {
   const base = EVENT_LABEL[e.kind] || e.kind;
   const d = e.details || {};
+  if (e.kind === 'trust.demoted' && d.to && d.reason === 'owner') return `${base} to ${RUNG[d.to] || d.to}, by you`;
   if ((e.kind === 'trust.promoted' || e.kind === 'trust.demoted') && d.to) return `${base} to ${RUNG[d.to] || d.to}`;
+  if (e.kind === 'agent.updated' && d.model?.to) return `${base}: ${MODEL_LABEL[d.model.to] || d.model.to}`;
   if (e.kind === 'offer.answered' && d.answer) return `Offer ${d.answer}`;
   if (e.kind === 'module.state_changed' && d.module && d.to) return `${d.module.replace(/_/g, ' ')} ${d.to}`;
   if (e.kind === 'boss.ended' && d.state) return `${base}, ${String(d.state).replace(/_/g, ' ')}`;
   if (e.kind === 'agent.created' && d.name) return `${base}: ${d.name}`;
   if (e.kind === 'agent.renamed' && d.to) return `${base}: ${d.to}`;
+  if (e.kind === 'connection.connected' && d.account_email) return `${base}: ${d.account_email}`;
   if (e.kind === 'company.updated' && Array.isArray(d.fields) && d.fields.length) {
     return `${base}: ${d.fields.map((f) => f.replace(/_/g, ' ').replace('workspace dir', 'folder')).join(', ')}`;
   }

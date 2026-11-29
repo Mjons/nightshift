@@ -222,3 +222,131 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - Raising the total also resolves archived companies' total-cap items; their work waits until they are restored.
 - The sign-in page names the last company ("Hoops Club. Welcome back."). Nightshift runs only on the owner's own computer, so the name is not private there.
 - Review polish: the profile menu scrolls when there are many companies; an archived High Signal points to Restore; "too many companies" points to Manage companies; the second spend line reads "All companies".
+
+## Phase 1.4: Ask Chief anything (2026-11-28)
+
+### 44. Chief answers questions about the app and the owner's situation
+- Chief still has no tools. It gets a plain guide to the app (`server/chief/guide.js`) and a read-only picture built by the server: open Needs You titles, agents and rungs, progress toward locked modules, today's spend, the last 10 events. Module hints come from the framework file, so the guide cannot disagree with the rules that run.
+- Questions get up to 8 sentences (`chief.answer_max_sentences`); everything else stays at 3. A message is a question when it ends in "?" or starts with a question word (how, what, why, can, help...). Every answer ends with one next step.
+- While the daily question is open, a message ending in "?" is answered as chat and the daily question stays open. Anything else is still the daily answer. A plain rule, not a model guess.
+- Chat now passes the company's own red lines, as the brief run already did.
+- Not done: chat before a brief exists (naming and first-question steps). That changes the first-run flow and is its own step.
+- This folder is not a git repository, so the one-worktree-per-worker rule could not apply. One agent made the change in place; a reviewer on a different model checked it.
+- Chief is told whether web search is on for the company and that there is no switch yet to change it after the company is made (it said "Nightshift doesn't offer web search" before).
+- While Chief drafts a brief, a question with the daily question open gets "busy" rather than being filed as the daily answer.
+- Chief is told not to talk about instructions found inside data unless the owner asks; in review it spent sentences flagging an injected Needs You title.
+
+### 45. Chief can search the web in chat
+- Chief's chat runs get one tool, WebSearch, through the same PreToolUse gate as workers, with a per-run limit (`chief.max_web_searches`, 3) and up to 6 turns. Brief and Load Map runs stay without tools.
+- On only when the company's Web search switch is on and `chief.web_search` is true in config. Off means no tools at all, as before.
+- Chief searches only what the owner asked about, never names or details from Needs You, applications or drafts, and names the site it used. Search results are data.
+- The Web search switch can now be changed for the current company in Manage companies (it was only set at creation). Logged as `company.updated`.
+
+## Phase 1.5: Drafts you can use (2026-11-28)
+
+### 46. Copy and Save to folder on every draft page
+- Every draft page, waiting or done, applicant page or general draft, has Copy and Save to folder. They are not gated by the Drafts module: they work from the first draft.
+- One renderer, `server/flow/draft-text.js`, a pure module. The server serves Copy's text from it (`GET /api/inbox/:id/text`) and writes the file from it, and the dev mock imports the same file, so the clipboard and the file always carry the same body. The client fetches the text when the page opens, so the copy runs inside the click.
+- Copy is a read: it is not logged. Save to folder is logged as `draft.exported` (file name, where, status). Opening a page was never logged either.
+- Copy tries the old copy command first (it answers at once), then the clipboard API with a two second limit: in testing the API sat waiting on a permission prompt and the button looked dead. If both fail, the page says so in plain words and points to Save to folder.
+- The file is markdown text: title, then Company, Drafted by, Date (the company's local day when saved) and Status in plain words, then the draft. An applicant page also carries "It makes no decision. A person decides." Agent text is written as text with control characters dropped; nothing in it is escaped or run. A markdown viewer could still show a link or image an agent wrote.
+- Copy and the page tools are hidden while the owner edits a draft: they act on the stored draft, not the unsaved edit.
+
+### 47. Where saved drafts go
+- A company with its own folder: `<folder>/nightshift-drafts`, as the brief says.
+- Lead review found a leak in the first version, fixed before release: saves for High Signal (`workspace/exports`) and for default-folder companies (`workspace/nightshift-drafts/<slug>`) went inside `./workspace`. Every blank company with no folder of its own lets its agents read all of `./workspace`, so another company's agents could read High Signal applicant pages and each other's drafts, and the page wrongly said "Agents do not read it".
+- Now everything that is not a company's own folder goes to Nightshift's exports folder, `<project>/exports/<company slug>` (git-ignored). It is inside the project but outside `workspace`, and the folder check refuses every folder inside the project except `workspace`, so no company's agents can ever be pointed at it. That covers High Signal, companies with no folder of its own, and any target inside the High Signal folder (a folder set to it, or a link inside it).
+- A company whose own folder is inside the shared workspace (the project's `workspace` or the configured default folder) also saves to the exports folder, and the page says why: default-folder companies' agents read all of the workspace, so a save there would reach them. Its own agents then cannot read the saved draft; keeping it away from other companies matters more.
+- Two companies that set the same own folder on purpose share its `nightshift-drafts`; names never collide because nothing is overwritten.
+- A target is refused (409, nothing made, not even a folder) when its real path is inside the High Signal folder or inside the shared workspace. Both checks compare real paths (links followed, nearest existing parent for a folder not made yet, case-insensitive on Windows) before the folder is made and again after. The event and the response carry `reason` (`own_folder`, `highsignal`, `default`, `workspace`, `sample`).
+- A company folder that no longer exists is not recreated: the save is refused with a plain message pointing to Manage companies.
+- Names: the company's local day, a space, the title made safe (no characters Windows forbids, no control characters, no path separators or "..", no leading or trailing dots or spaces, reserved device names get "Draft " in front, at most 80 characters and 160 bytes, empty becomes "Draft"), then " (2)", " (3)" as needed. Exclusive create, up to 500 tries a day per title.
+- Only a save into a company's own folder is readable by agents (that company's), and the page says so. Every other save says "Saved in Nightshift's own exports folder. Agents never read it." Still true and recorded: whatever the owner puts in `./workspace` by hand is read by every default-folder company's agents.
+- Only `server/routes/drafts.js` calls `exportDraft`, behind the session and the X-Nightshift header. A test checks that no other server file uses it.
+
+### 48. The Drafts list, earned
+- Sixth module `drafts`, second in the framework after the Load Map, so on a day when both hold the Load Map comes first and the Drafts list the next day. It goes before Roster and Trust Ladder because four finished drafts usually come before five hand-offs of one type or five approvals in a row, and the locked outline then shows in the order the owner meets them.
+- Rule: four finished drafts, counting `result.approved_untouched` and `result.approved_edited` together. A send-back does not count, nor a result shipped at Solo or Silent. The trigger engine's `when.event` now takes one kind or a list; nothing else in the engine changed.
+- The list shows every Needs You draft (`draft_review`) of the company: waiting, approved, approved with edits, sent back. Results shipped without review at Solo or Silent have no draft page today, so they are not listed. Filters: All, Waiting, Approved (with edits included), Sent back, with counts. Search is over the title and the subject (applicant name or Load Map item). 50 a page, "Show more" adds 50; the server caps one request at 100.
+- On screen: a Drafts link in the header next to Activity, only once unlocked, opening a drawer like Activity. Unlocking it (offer accepted or asked for in chat) opens the drawer once. A row opens the existing draft page beside the drawer, which stays open for browsing.
+- Asking Chief "where are my drafts?", "show me all my drafts" or for an old draft sets `unlock_request: drafts`. The prompt says so; simulated chat and the mock use the same words.
+- `test/guide-engine.test.js` makes its test companies with the Drafts list already unlocked, so its approvals keep testing the Roster and Trust Ladder offers they were written for. No assertion changed.
+
+## Growing pieces: direction (2026-11-28)
+
+### 49. Pieces that grow from the owner's work (proposal, not built)
+- The design is in `docs/design-growing-pieces.md`. It is a proposal for a later phase; nothing in it is built.
+- Michael decided: rules decide whether, when and which kind of piece is offered, and the model only labels and names in the owner's words. AGENTS.md Principle 4 now says so.
+- Three shapes, never named on screen: List, Routine, Note.
+- The Note is built first (offered after three send-backs or edits on one kind of work, prefilled with the owner's own notes). The List is the second slice.
+- Step 2 (the Agents panel) stores "Always do this" rules per agent and per kind of work, so they can become Notes later without redoing them.
+- Questions 3 to 10 in section 10 of the design are still open.
+
+## Chief's chat and the truth about briefs (2026-11-28)
+
+### 50. Chief's context beats Chief's own past messages
+- Bug: in chat, Chief told Michael a "welcome note" brief was drafted and waiting for Confirm brief. No such brief existed. Chief saw a bare "Brief drafted (2 h ago)" event (it was the money collection brief), matched it to what Michael had just described, then read its own wrong message back as fact in every later reply.
+- Chief's chat context now has a `<briefs>` block: the newest 5 briefs that are not discarded, each with its goal, its state in plain words and its age. The prompt says a brief that is not listed was not drafted recently and is not waiting or running.
+- Recent events moved into an `<activity>` block, and brief and Load Map events now name what they were about (the brief's goal, the item's title). Both blocks are data, escaped like `<needs_you>`.
+- Two new chat rules: Chief's earlier messages can be wrong and the context wins (say so plainly), and Chief cannot start a brief from chat, so it never says a brief exists or waits for Confirm brief unless the list shows it.
+- The app guide gained "Starting new work": after the first brief, new briefs start only from a Load Map hand-off, with the real clicks (Add, Move to Hand off, Hand off). Daily answers only add Load Map items (daily.js), so the guide says so, and a locked Load Map can be asked for by name.
+- Not changed: chat still cannot start a brief. Letting it would change how work is offered (Principle 4) and is Michael's call, kept for later.
+- This folder is not a git repository, so the change was made in place rather than on a worker branch (AGENTS.md section 2). Michael approved the plan.
+
+### 51. Outward actions and agent settings (proposal, not built)
+- Michael wants agents to earn real actions (send, post, write) as they gain trust, set per agent. The design is in `docs/design-outward-actions.md`. Nothing in it is built.
+- The owner guide (Claude Docs, "Getting started with Nightshift") now says sending is earned per agent and switched on by the owner, instead of "never".
+- Michael decided: option (b), every new company starts with the red line "Never contact anyone", the owner can remove it, High Signal stays locked (AGENTS.md section 1 reworded). Mail over SMTP with an app password (nodemailer, to be confirmed when built). 10 minute hold with Undo. "On its own" needs Solo or Silent. Switches live in each agent's settings; Chief may offer one, and accepting opens the setting without flipping it.
+
+## Phase 1.6: Agent settings (2026-11-28)
+
+### 52. Settings open where the agent already is
+- Numbered from 52: #50 and #51 were already taken when this step was built (the brief said "from 50").
+- Clicking Chief's moon or name, or a row under Working for, opens that agent's settings in a drawer like Activity and Drafts. No header link and no menu. Chief's node is a button only once Chief has a name. Clicking the same agent again closes it; Escape closes it unless the rename or rule editor is open (Escape cancels that first); focus goes back to what opened it.
+- Always shown: name, model, what it does, its tools right now, today's spend against its daily cap, the company's red lines, and the playbook (collapsed). Rules show once one exists; until then a quiet "Add a rule" link is the only sign of them, because the owner has to be able to write the first one somewhere. Lessons show once there is one. Rungs show only for workers and only once the Trust Ladder is open.
+- Tools are built from `rungs.toolsFor` with the same web search inputs the queue and chat pass (company switch and config), so the page cannot claim a tool the run does not get. Every worker line ends with "It cannot write files, run commands, send anything or contact anyone." That is a statement of fact, not a switch: no contact switch or tool was added.
+- Red lines are read only, with a pointer to where they are edited today: the brief card's Edit red lines.
+- Spend shows `checkSpend` for that agent, so today's raises are included. Caps stay in config.
+- Retired agents are a 404 everywhere, like an agent of another company. They are hidden on screen and never run, so there is nothing to show.
+- Every write answers with the fresh settings view, so the drawer never shows a half-saved state.
+
+### 53. Model
+- `models.allowed` in config holds the three models; anything else is refused with the plain list. A model already on an agent that is not on the list (old data, tests) shows as "(not on the list)" and cannot be picked again.
+- The cost note is one line, "Opus costs the most, Haiku the least", with no figures: the code has no prices to source them from.
+- Changing it logs `agent.updated { fields, model: { from, to } }`; the same model again logs nothing. A run already going keeps its model.
+
+### 54. Rename
+- Reuses the Roster's `checkName` (1 to 24 characters, one line, no control characters, not another agent's name in any case), with one difference: renaming counts only active agents, so the hidden retired Applicant Reader of a blank company never blocks a name. The Roster still counts retired agents, as before.
+- Chief can be renamed once named. An unnamed Chief is named in the message box as before (409 here), so the naming line and `chief.named` stay where they are.
+- A rename logs only `agent.renamed`; a model change only `agent.updated`.
+
+### 55. Your rules (stored to become Notes later)
+- One `agent_rule` row per rule: agent, kind of work (null = all its work), text, where it came from (`send_back` with the task, or `owner`), who and when, and `removed_at`. Nothing is deleted; the Note in the growing-pieces design can gather these rows by agent and kind of work later.
+- The cap of 10 is per agent and kind of work; "all its work" is its own group of 10. So a worker run can carry up to 20 rules.
+- Text is tidied to one line (control characters dropped, runs of spaces and line breaks made one space) before the 300 character check, the same way lessons are passed.
+- The same words again, any case, in the same group, are not added twice and log nothing.
+- Worker runs get the all-work rules, then that kind's, after the lessons. Chief's rules are always all its work and reach its chat and brief runs, after the red lines in the system prompt. Load Map sorting (`chief_loadmap`) does not get them: the brief named chat and brief only.
+- The prompt says a rule can narrow what the agent does, never widen it, that red lines and the permission checks always win, and that a rule never gives a tool or an action. The text goes through the same `<`/`>` swap as every other piece of data.
+
+### 56. Always do this
+- A switch under the send-back note, off by default. On: in the same transaction the note becomes a rule for that agent and that kind of work, and it still becomes a lesson as before.
+- If the rule cannot be kept (over 300 characters, or 10 rules already), the whole send-back is refused with a plain message saying to shorten the note or turn the switch off. Keeping the review and dropping the rule quietly would break what the owner asked for. The page also warns before sending when the note is too long.
+- `always: true` with any other action is a 400.
+
+### 57. Lessons
+- The owner removes a wrong lesson by its place in the list, with its text: if the two no longer agree (a new lesson landed meanwhile), it is a 409 and nothing is removed. Text alone also works.
+- The list on the agent is rewritten (it is agent data, not the log); `agent.lesson_removed` carries the removed text.
+
+### 58. Move down a rung
+- Only down. The owner's move logs `trust.demoted` with `reason: 'owner'` and the owner as actor, resets the streak and the Solo sample count like any miss, and Chief says so in the thread. 409 at Shadow, 409 for Chief, 403 before the Trust Ladder is open (the rungs are not shown then either). There is no route or control up.
+- Fixed on the way: an accepted promotion offer's subject never comes back, and the key was only agent, kind and rung, so an agent moved down (by a miss or by the owner) could never be offered the same rung again, though Chief's message says "Five clean ones in a row earn it back". The key now gains the number of moves down so far (`...:shadow:1`); with none it is exactly as before, so no existing offer changes.
+
+### 59. Smaller choices
+- This folder is not a git repository, so the change was made in place by one worker agent rather than on its own branch (AGENTS.md section 2).
+- Activity labels: "Agent model changed: Haiku 5.5", "Standing rule added", "Standing rule removed", "Lesson removed", and "Moved down a rung to Shadow, by you". Chief's recent events use the same words.
+- Chief's guide has one paragraph on agent settings, with the model names read from config.
+
+### 60. Review fixes for agent settings
+- A server restart no longer puts every agent's model back to the config default. Start-up recovery still syncs caps from config, but only fills the model when the stored one is missing or no longer on `models.allowed`. Found by the second-model review; a test now restarts after a model change.
+- Renames take a per-company lock, so two quick renames cannot both take the same name. The Roster's naming has the same gap and is left as it was.
+- The promotion offer key now counts moves down, so a rung lost by a miss can be offered again once earned back, as Chief already says. Agents never moved down keep the old key.

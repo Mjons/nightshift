@@ -12,9 +12,14 @@
 //                           Phase 0: setup | login | name_chief | ask | drafting | brief_review | working | results
 //                           Phase 1: p1-day2        Load Map offer, daily question open
 //                                    p1-day3        Load Map open with items, a Drafter draft in Needs You
+//                                    p1-drafts      Drafts offer (five finished drafts), Drafts shown as next locked before it
+//                                    p1-drafts-on   Drafts list open: approved, edited, sent back and waiting drafts
 //                                    p1-day4        Roster offer (name required)
 //                                    p1-day5        Trust promotion offer, agents with pips
 //                                    p1-copilot     Co-pilot drafts with an attached action
+//                                    p1-agents      agent settings: Trust Ladder open, the Reader at Co-pilot with a
+//                                                   rule from a send-back with Always do this and two lessons, and a
+//                                                   rule for Chief. Click Chief or a row under Working for.
 //                                    p1-keyring     Keyring offer after an action was blocked on access
 //                                    p1-keyring-on  Keyring panel with grants, a sampled Solo result
 //                                    p1-day8        Scoreboard offer
@@ -37,10 +42,17 @@
 //                           body.scope 'total'); turns MOCK_COMPANIES on so the total is spread out
 //   MOCK_TOTAL_CAP=10       spend.total_daily_cap_usd
 //   MOCK_MAX_ACTIVE=12      companies.max_active (set 2 to try the too_many refusal)
+//   MOCK_EXPORT_FAIL=1      Save to folder answers 409 blocked_folder (to see the error line)
+//   MOCK_GOOGLE=off         Gmail and Drive (Phase 1.7). off: GOOGLE_CLIENT_ID unset, nothing Google shows.
+//                           offer | on | connected | reconnect: set up, and "Downtown Hoops" (blank, turned
+//                           on like MOCK_COMPANIES=1, and the company you land in) has the Gmail and Drive
+//                           offer open | the piece open, not connected | connected as coach@example.com |
+//                           Google asking to sign in again. Connect goes to a fake Google page in the mock.
+//                           The High Signal sample never shows anything Google.
 //
 // The same switches work at runtime without a restart:
 //   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0&claude=not_signed_in&win=1
-//                     &companies=1&cap=total&totalcap=10&max=2
+//                     &companies=1&cap=total&totalcap=10&max=2&exportfail=1&google=connected
 // A scenario seeds the session too: GET /__mock/go?start=p1-day3 sets the cookie and redirects to /.
 // Requests are logged to stdout so the client's calls can be checked against the contract.
 
@@ -49,6 +61,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+// The server's one draft renderer (pure, no database), so Copy and Save read the same here.
+import { renderCopyText, renderDraftFile, draftTitle, draftFileName, STATUS_LABEL, DRAFTS_FOLDER } from '../../server/flow/draft-text.js';
 
 const PORT = Number(process.env.PORT || 4747);
 const DELAY = Number(process.env.MOCK_DELAY_MS || 1500);
@@ -67,10 +81,12 @@ const MODULE_ORDER = (FRAMEWORK.unlocks || []).map((u) => u.module);
 // Same shapes as server/guide/effects.js.
 const TWEAK = {
   load_map: { fields: [] },
+  drafts: { fields: [] },
   roster: { requires: true, fields: [{ key: 'name', label: 'Name your specialist', type: 'text', required: true, max: 24 }] },
   trust_ladder: { fields: [] },
   keyring: { fields: [{ key: 'days', label: 'Days', type: 'int', min: 1, max: 30 }] },
   scoreboard: { fields: [] },
+  google: { fields: [] },
 };
 const RUNGS = ['shadow', 'copilot', 'solo', 'silent'];
 const RUNG_NAME = { shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' };
@@ -273,7 +289,10 @@ function reset(opts = {}) {
     phase0: opts.phase0 ?? process.env.MOCK_PHASE0 === '1',
     devClock: opts.devClock ?? process.env.MOCK_DEV_CLOCK !== '0',
     win: opts.win ?? process.env.MOCK_WIN === '1',
+    exportFail: opts.exportFail ?? process.env.MOCK_EXPORT_FAIL === '1',
+    google: GOOGLE_MODES.includes(opts.google ?? process.env.MOCK_GOOGLE) ? (opts.google ?? process.env.MOCK_GOOGLE) : 'off',
   };
+  if (flags.google !== 'off') flags.companies = true;
   companies = [];
   sessions = new Map();
   totalRaised = 0;
@@ -287,6 +306,7 @@ function reset(opts = {}) {
   const start = opts.start || process.env.MOCK_START || 'setup';
   seed(start);
   if (flags.companies && db.owner) seedCompanies();
+  if (flags.google !== 'off' && db.owner) seedGoogle();
 }
 
 // One company's whole world, as a fresh install has it after setup for that template (M.2).
@@ -312,6 +332,8 @@ function makeCompanyDb({
     modules: { briefs: 'locked', needs_you: 'locked' },
     brief: null,
     briefs: [],
+    rules: [], // the owner's standing rules for agents (Phase 1.6)
+    google: { status: 'none', email: null, folder: false, docs: 0 }, // Phase 1.7, the mock never holds a token
     tasks: [],
     messages: [],
     inbox: [],
@@ -326,7 +348,7 @@ function makeCompanyDb({
       baseMs,
       day: 1,
       hour,
-      modules: { load_map: 'locked', roster: 'locked', trust_ladder: 'locked', keyring: 'locked', scoreboard: 'locked' },
+      modules: { load_map: 'locked', drafts: 'locked', roster: 'locked', trust_ladder: 'locked', keyring: 'locked', scoreboard: 'locked', google: 'locked' },
       offer: null,
       offersToday: 0,
       accepted: new Set(),
@@ -465,6 +487,129 @@ const typeLabel = (key) => db.p1.types[key]?.label || key;
 function trustOf(agentId, typeKey) {
   const t = (db.p1.trust[agentId] ||= {});
   return (t[typeKey] ||= { rung: 'shadow', streak: 0, since_sample: 0 });
+}
+
+// ---------- agent settings (Phase 1.6, CONTRACTS.md S.1 to S.5) ----------
+const MODELS = [
+  { id: 'claude-opus-5-5', label: 'Opus 5.5' },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5' },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5' },
+];
+const RULE_MAX = 300;
+const RULES_PER_KIND = 10;
+const MOCK_PLAYBOOK = {
+  chief: 'Chief is your lead agent. It does not do the work itself; workers do.\nIt words each brief from what you said, for you to edit and confirm.\n(Mock: the real text comes from the server.)',
+  worker: '# Playbook\n\nThis is what the agent is told before it starts. It reads and drafts. Nothing it does leaves this computer.\n\n(Mock: the real text is the playbook file on the server.)',
+};
+const anyAgent = (id) => (db.chief?.id === id ? db.chief : agentById(id));
+const lessonsOf = (a) => (a.lessons ||= []);
+function pushLesson(a, text) {
+  if (!a || !text) return;
+  const list = lessonsOf(a);
+  list.push(String(text).replace(/\s+/g, ' ').trim().slice(0, 500));
+  if (list.length > 10) list.splice(0, list.length - 10);
+}
+function mockAddRule(a, { text, typeKey = null, source, taskId = null }) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [400, 'bad_request', 'Write the rule.'];
+  if (clean.length > RULE_MAX) {
+    return [400, 'bad_request', source === 'send_back'
+      ? `A standing rule can be at most ${RULE_MAX} characters. Shorten the note, or turn off Always do this.`
+      : `A rule can be at most ${RULE_MAX} characters.`];
+  }
+  const same = db.rules.filter((r) => r.agent_id === a.id && !r.removed_at && r.type_key === typeKey);
+  if (same.some((r) => r.text.toLowerCase() === clean.toLowerCase())) return null;
+  if (same.length >= RULES_PER_KIND) {
+    return [409, 'too_many_rules', `This agent already has ${RULES_PER_KIND} rules ${typeKey ? `on ${typeLabel(typeKey).toLowerCase()}` : 'for all its work'}. Remove one in its settings first.`];
+  }
+  const rule = { id: randomUUID(), agent_id: a.id, type_key: typeKey, text: clean, source, source_task_id: taskId, created_at: now(), removed_at: null };
+  db.rules.push(rule);
+  log('agent.rule_added', 'member', db.owner.name, { details: { agent_id: a.id, type: typeKey, source, rule_id: rule.id, text: clean } });
+  return null;
+}
+function mockKinds(a) {
+  return Object.entries(db.p1.trust[a.id] || {}).map(([key, t]) => ({ type_key: key, type_label: typeLabel(key), rung: t.rung, streak: t.streak }));
+}
+function mockFolder() {
+  if (db.company.workspace_dir) return db.company.workspace_dir;
+  return db.company.template === 'highsignal' ? 'C:\\projects\\highsignal' : 'C:\\projects\\nightshift\\workspace';
+}
+function mockTools(a) {
+  if (a === db.chief) {
+    const web = Boolean(db.company.web_search);
+    return [{
+      type_key: null, type_label: null, rung: 'none', runs: true, reads_folder: null, web_search: web, max_web_searches: web ? 3 : 0, database_read: false, actions: [],
+      lines: web
+        ? ['Web search in chat only, at most 3 searches per answer.', 'No other tools. Briefs and the Load Map run with no tools at all.', 'It cannot read files, send anything or contact anyone.']
+        : ['No tools. Web search is off for this company, so Chief does not search either.', 'It cannot read files, send anything or contact anyone.'],
+    }];
+  }
+  return mockKinds(a).map((k) => {
+    const applicant = k.type_key === 'applicant_review';
+    const max = applicant ? 2 : 3;
+    const web = Boolean(db.company.web_search);
+    const acting = applicant && k.rung !== 'shadow';
+    const how = k.rung === 'copilot'
+      ? 'May ask to mark applicants reviewed. It waits on the draft page until you approve it.'
+      : 'May ask to mark applicants reviewed. On drafts that skip your review it runs only while a Keyring grant you gave covers it.';
+    const lines = [`Reads the files in ${mockFolder()}. Nothing outside it.`];
+    if (applicant) lines.push('Reads the applications database, read only.');
+    lines.push(web ? `Searches the web, at most ${max} searches per draft.` : 'Web search is off for this company.');
+    if (acting) lines.push(how);
+    lines.push('It cannot write files, run commands, send anything or contact anyone.');
+    return {
+      type_key: k.type_key, type_label: k.type_label, rung: k.rung, runs: true, reads_folder: mockFolder(), web_search: web,
+      max_web_searches: web ? max : 0, database_read: applicant,
+      actions: acting ? [{ action: 'mark_reviewed', label: 'mark applicants reviewed', how }] : [], lines,
+    };
+  });
+}
+function mockNext(k) {
+  const to = RUNGS[RUNGS.indexOf(k.rung) + 1];
+  if (!to) return null;
+  const allows = {
+    copilot: k.type_key === 'applicant_review'
+      ? 'It may ask for an action on its drafts, such as marking an applicant reviewed. Every draft still comes to you.'
+      : 'Every draft still comes to you. This kind of work has no actions to ask for yet.',
+    solo: 'You review one draft in 5. The rest are filed as done without your review. Nothing is sent to anyone.',
+    silent: 'No drafts come to you for review; all are filed as done. Nothing is sent to anyone.',
+  }[to];
+  return { rung: to, label: RUNG_NAME[to], allows, earned: 'Earned with 5 approvals in a row, untouched. Chief then offers it.' };
+}
+function settingsView(a) {
+  const chief = a === db.chief;
+  const kinds = chief ? [] : mockKinds(a);
+  const done = chief ? 0 : db.tasks.filter((t) => t.agent_id === a.id && t.result).length;
+  const spec = a.specialist && a.type ? a.type : null;
+  const does = chief
+    ? 'Your lead agent. It words the briefs you confirm, sorts your answers onto the Load Map and answers your questions in chat. Workers do the work.'
+    : spec
+      ? `Specialist for ${String(spec.label).toLowerCase()}. It drafts that work for you to review. Nothing is sent to anyone.`
+      : a.id === 'agent-worker'
+        ? 'Reads each new applicant and drafts one review page against the entry rules. It never accepts, rejects or contacts anyone. A person decides.'
+        : 'Takes the work you hand off from your Load Map and writes a first draft of each, for you to review. Nothing is sent to anyone.';
+  return {
+    agent: {
+      id: a.id, name: a.name, kind: chief ? 'chief' : 'worker', role: chief ? 'chief' : a.specialist ? 'specialist' : 'worker',
+      status: a.status, model: a.model, model_label: MODELS.find((x) => x.id === a.model)?.label || null,
+      does, work: kinds.map(({ type_key, type_label }) => ({ type_key, type_label })),
+      tools: mockTools(a),
+      spend: { today_usd: Math.round(done * 0.07 * 100) / 100, cap_usd: 5 },
+      red_lines: db.company.red_lines,
+      red_lines_where: 'Change them on a brief card: open a brief from the map and press Edit red lines.',
+      playbook: chief ? { title: 'How Chief works', text: MOCK_PLAYBOOK.chief } : { title: 'Its standing instructions', text: MOCK_PLAYBOOK.worker },
+      rules: db.rules
+        .filter((r) => r.agent_id === a.id && !r.removed_at)
+        .sort((x, y) => (x.type_key ? 1 : 0) - (y.type_key ? 1 : 0))
+        .map((r) => ({ id: r.id, text: r.text, source: r.source, created_at: r.created_at, type_key: r.type_key, type_label: r.type_key ? typeLabel(r.type_key) : null })),
+      lessons: lessonsOf(a).map((text, index) => ({ index, text })),
+      rungs: !chief && db.p1.modules.trust_ladder === 'unlocked'
+        ? kinds.map((k) => ({ ...k, rung_label: RUNG_NAME[k.rung], next: mockNext(k), can_move_down: k.rung !== 'shadow' }))
+        : null,
+    },
+    models: MODELS,
+    limits: { name_max: 24, rule_max: RULE_MAX, rules_per_kind: RULES_PER_KIND },
+  };
 }
 
 // ---------- Phase 0 flow ----------
@@ -834,7 +979,7 @@ function syncActionStates() {
   }
 }
 
-function resolveItem(item, { action, edited_result, note }) {
+function resolveItem(item, { action, edited_result, note, always }) {
   const task = db.tasks.find((t) => t.id === item.task_id);
   const allowed = { draft_review: ['approve', 'approve_edited', 'send_back'], spend_cap: ['raise_cap', 'wait'], agent_error: ['retry', 'dismiss'] }[item.kind];
   if (!allowed || !allowed.includes(action)) return [400, { error: 'bad_action', message: `Action ${action} does not fit a ${item.kind} item.` }];
@@ -844,6 +989,14 @@ function resolveItem(item, { action, edited_result, note }) {
     task.result = edited_result;
   }
   if (action === 'send_back' && !(typeof note === 'string' && note.trim())) return [400, { error: 'note_required', message: 'A note is required.' }];
+  if (always !== undefined && typeof always !== 'boolean') return [400, { error: 'bad_request', message: 'always must be true or false.' }];
+  if (always === true && !(item.kind === 'draft_review' && action === 'send_back')) return [400, { error: 'bad_request', message: 'Always do this goes with Send back.' }];
+  // Always do this: the note also becomes a standing rule for that agent and kind of work (Phase 1.6).
+  if (always === true) {
+    const agent = agentById(task?.agent_id);
+    const bad = agent && mockAddRule(agent, { text: note, typeKey: task.type_key, source: 'send_back', taskId: task.id });
+    if (bad) return [bad[0], { error: bad[1], message: bad[2] }];
+  }
   item.state = 'resolved';
   item.resolution = action;
   item.resolved_at = now();
@@ -853,6 +1006,9 @@ function resolveItem(item, { action, edited_result, note }) {
     task.result_state = { approve: 'approved_untouched', approve_edited: 'approved_edited', send_back: 'sent_back' }[action];
     if (note) task.review_note = note;
     log(`result.${task.result_state}`, 'member', db.owner.name, { details: { agent_id: task.agent_id, type: task.type_key, note } });
+    // Send-back notes and edit summaries become lessons, as on the server.
+    if (action === 'send_back') pushLesson(agentById(task.agent_id), note);
+    if (action === 'approve_edited') pushLesson(agentById(task.agent_id), `The owner edited your draft on ${typeLabel(task.type_key).toLowerCase()}.`);
     const tr = trustOf(task.agent_id, task.type_key);
     if (action === 'approve') tr.streak += 1;
     else {
@@ -900,6 +1056,20 @@ function resolveItem(item, { action, edited_result, note }) {
   return [200, { ok: true }];
 }
 
+// "Where are my drafts?" and the like ask for the Drafts list (server/agents/simulate.js uses the same words).
+const DRAFTS_ASK = /\bwhere\b.*\bdrafts?\b|\b(all|my|old|older|past|every)\s+(of\s+)?(my\s+)?drafts\b|\bdrafts\s+list\b/;
+
+// One draft_review item as the drafts routes see it: its result, status and agent.
+function mockDraft(id) {
+  const item = db.inbox.find((i) => i.id === id && i.kind === 'draft_review');
+  const task = item && db.tasks.find((t) => t.id === item.task_id);
+  if (!item || !task?.result) return null;
+  // The mock keeps the action name as the resolution; the server keeps the result state.
+  const status = item.state === 'open' ? 'waiting'
+    : { approve: 'approved', approve_edited: 'approved_edited', send_back: 'sent_back' }[item.resolution] || 'resolved';
+  return { item, result: task.result, status, title: draftTitle(task.result, item), agent: agentById(task.agent_id)?.name || null };
+}
+
 // ---------- Phase 1: the guide (rules over the mock's state) ----------
 function fill(text, vars) {
   return String(text || '').replace(/\{(\w+)\}/g, (_, k) => (vars[k] != null ? String(vars[k]) : `{${k}}`));
@@ -923,6 +1093,11 @@ function candidates() {
     if (p.modules[m] === 'unlocked' && !u.repeat) continue;
     if (m === 'load_map' && completed && !blockedSubject('load_map')) {
       out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'load_map', vars: {} });
+    }
+    if (m === 'drafts' && !blockedSubject('drafts')) {
+      // Finished drafts: approved as is or with edits (the framework counts both events).
+      const n = db.tasks.filter((t) => t.result_state === 'approved_untouched' || t.result_state === 'approved_edited').length;
+      if (n >= (u.when?.count || 4)) out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'drafts', vars: { count: n } });
     }
     if (m === 'roster') {
       for (const [key, t] of Object.entries(p.types)) {
@@ -949,6 +1124,11 @@ function candidates() {
         const sk = `keyring:${a.id}:${blocked.action}`;
         if (!blockedSubject(sk)) out.push({ module: m, kind: u.kind, subject: { agent_id: a.id, action: blocked.action, scope_label: 'Status only', days: 7 }, subject_key: sk, vars: { agent: a.name, action_label: 'mark applicants reviewed', scope_label: 'Status only', days: 7 } });
       }
+    }
+    if (m === 'google' && googleAvailable() && !blockedSubject('google')) {
+      // Copies and saves to folder together (the framework counts both events).
+      const n = db.events.filter((e) => e.kind === 'draft.copied' || e.kind === 'draft.exported').length;
+      if (n >= (u.when?.count || 3)) out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'google', vars: { count: n } });
     }
     if (m === 'scoreboard' && p.day >= 8 && !blockedSubject('scoreboard')) {
       out.push({ module: m, kind: u.kind, subject: {}, subject_key: 'scoreboard', vars: { count: score().this_week } });
@@ -1283,7 +1463,7 @@ function keyringState() {
 function phase1State() {
   const p = db.p1;
   const modules = { ...p.modules };
-  const firstLocked = MODULE_ORDER.find((m) => modules[m] === 'locked');
+  const firstLocked = MODULE_ORDER.find((m) => modules[m] === 'locked' && (m !== 'google' || googleAvailable()));
   return {
     day: p.day,
     today: dayKeyOf(p.day),
@@ -1400,6 +1580,7 @@ function fullState(req) {
     needs_you_elsewhere: active.filter((d) => d !== db).reduce((n, d) => n + d.inbox.filter((i) => i.state === 'open').length, 0),
   };
   base.spend = { ...base.spend, total_today_usd: totalToday(), total_cap_usd: totalCapUsd() };
+  base.google = googleStateShape();
   const p1 = phase1State();
   return { ...base, ...p1, modules: { ...db.modules, ...p1.modules } };
 }
@@ -1488,13 +1669,8 @@ function seedPhase1(target) {
       advance(24); // Load Map offer, daily question, two new applicants
     },
     'p1-day3': () => {
-      answerCurrentOffer('accepted');
-      approveOpen(() => true, 2); // streak 5 on applicant reviews
-      answerDaily('I chased three members for intro follow-ups and rewrote the session invite again.');
-      const followups = db.p1.loadItems.find((i) => i.type_key === 'member_followups');
-      handOff(followups);
-      confirmBrief(db.brief);
-      advance(24); // day 3: daily question; the applicant Roster offer comes up and is snoozed
+      dayThree();
+      // Day 3's offer (the Drafts list: five finished drafts by now) is snoozed here; see p1-drafts.
       if (db.p1.offer) answerOffer(db.p1.offer, 'snoozed');
     },
     'p1-day4': () => {
@@ -1558,14 +1734,118 @@ function seedPhase1(target) {
       advance(3.5);
     },
   };
-  for (let i = 0; i <= upto; i++) steps[P1_STEPS[i]]();
+  if (target === 'p1-drafts' || target === 'p1-drafts-on') {
+    steps['p1-day2']();
+    dayThree(); // the Drafts offer is up
+    if (target === 'p1-drafts-on') {
+      answerCurrentOffer('accepted');
+      db.p1.dayQuestionOpen = false;
+      // One of each kind for the filters: edited, sent back, and the rest waiting.
+      const open = db.inbox.filter((i) => i.state === 'open' && i.kind === 'draft_review');
+      const edit = open.find((i) => /Draft page/.test(i.title));
+      if (edit) {
+        const task = db.tasks.find((t) => t.id === edit.task_id);
+        resolveItem(edit, { action: 'approve_edited', edited_result: { ...task.result, headline: task.result.headline + ' (checked by phone)' } });
+      }
+      const back = open.find((i) => i !== edit && /Draft page/.test(i.title));
+      if (back) resolveItem(back, { action: 'send_back', note: 'Check the revenue figure against the filing.' });
+    }
+  } else if (target === 'p1-agents') {
+    // Agent settings (Phase 1.6): the Trust Ladder open with the Reader at Co-pilot, then one draft
+    // sent back with Always do this (a rule and a lesson), one edited (a lesson), and a rule for Chief.
+    for (let i = 0; i <= P1_STEPS.indexOf('p1-copilot'); i++) steps[P1_STEPS[i]]();
+    db.p1.dayQuestionOpen = false;
+    const open = db.inbox.filter((i) => i.state === 'open' && i.kind === 'draft_review' && /Draft page/.test(i.title));
+    if (open[0]) resolveItem(open[0], { action: 'send_back', note: 'Quote the revenue figure with where it came from, every time.', always: true });
+    const edit = open[1];
+    if (edit) {
+      const task = db.tasks.find((t) => t.id === edit.task_id);
+      resolveItem(edit, { action: 'approve_edited', edited_result: { ...task.result, headline: task.result.headline + ' (checked)' } });
+    }
+    mockAddRule(db.chief, { text: 'Keep answers to two sentences unless I ask for more.', source: 'owner' });
+    // Later earned back up to Co-pilot, so Move down a rung has something to show.
+    const tr = trustOf(applicantAgent().id, 'applicant_review');
+    tr.rung = 'copilot';
+    tr.streak = 2;
+    log('trust.promoted', 'member', db.owner.name, { details: { type: 'applicant_review', from: 'shadow', to: 'copilot' } });
+  } else {
+    for (let i = 0; i <= upto; i++) steps[P1_STEPS[i]]();
+  }
   db.sync = false;
+}
+
+// Day 3 of the week: the Load Map offer accepted, two more pages approved (five finished drafts),
+// the daily answer mapped and one item handed off, then the next morning.
+function dayThree() {
+  answerCurrentOffer('accepted');
+  approveOpen(() => true, 2); // streak 5 on applicant reviews
+  answerDaily('I chased three members for intro follow-ups and rewrote the session invite again.');
+  const followups = db.p1.loadItems.find((i) => i.type_key === 'member_followups');
+  handOff(followups);
+  confirmBrief(db.brief);
+  advance(24); // day 3: daily question and the day's one offer
 }
 
 // ---------- more companies (CONTRACTS.md M.0 to M.7) ----------
 const KID_LINES = ['Never contact a parent or a player.', "No child's personal details in drafts."];
 
 // Downtown Hoops: a blank company with one draft waiting in Needs You. Corner Store Pilot: archived.
+// ---------- Gmail and Drive (Phase 1.7) ----------
+const GOOGLE_MODES = ['off', 'offer', 'on', 'connected', 'reconnect'];
+const GOOGLE_SETUP_LINE = 'Google is not set up on this computer yet. It needs a one-time setup: follow docs/google-setup.md in the Nightshift folder, then restart Nightshift.';
+const GOOGLE_HS_LINE = 'The High Signal sample never connects to Google: applicant pages do not go to your Google account.';
+const GOOGLE_STATES = new Map(); // state -> company id, single use (the mock's stand-in for oauth_state)
+const googleConfigured = () => flags.google !== 'off';
+const googleAvailable = () => googleConfigured() && db.company.template !== 'highsignal';
+
+function googleStateShape() {
+  if (!googleAvailable()) return null;
+  const g = db.google;
+  return {
+    unlocked: db.p1.modules.google === 'unlocked',
+    status: g.status,
+    connected: g.status === 'connected',
+    account_email: g.status === 'connected' || g.status === 'needs_reconnect' ? g.email : null,
+  };
+}
+
+// Downtown Hoops gets the Google scenario and becomes the company the browser lands in.
+function seedGoogle() {
+  const hoops = companyById('co-2');
+  if (!hoops) return;
+  lastCompanyId = hoops.company.id;
+  withDb(hoops, () => {
+    db.sync = true;
+    const mode = flags.google;
+    if (mode === 'offer') {
+      // Three copies or saves earn it; the offer waits on the map.
+      for (let i = 0; i < 3; i++) log(i === 2 ? 'draft.exported' : 'draft.copied', 'member', db.owner.name, { details: {} });
+      db.p1.offersToday = 0;
+      evaluate();
+    } else {
+      db.p1.modules.google = 'unlocked';
+      if (mode === 'connected' || mode === 'reconnect') {
+        db.google = { status: mode === 'connected' ? 'connected' : 'needs_reconnect', email: 'coach@example.com', folder: true, docs: 0 };
+        log('connection.connected', 'member', db.owner.name, { details: { provider: 'google', account_email: 'coach@example.com', reconnected: false } });
+        if (mode === 'reconnect') log('connection.needs_reconnect', 'system', null, { details: { provider: 'google', account_email: 'coach@example.com', reason: 'refresh_refused' } });
+      }
+    }
+    db.sync = false;
+  });
+}
+
+// The plain refusals the server gives, in the same order: the draft, High Signal, applicant pages, then the connection.
+function googleGuard(res, id) {
+  const d = mockDraft(id);
+  if (!d) return [err(res, 404, 'not_found', 'No such draft.'), null];
+  if (db.company.template === 'highsignal') return [err(res, 403, 'highsignal', GOOGLE_HS_LINE), null];
+  if (Array.isArray(d.result?.rule_checks)) return [err(res, 403, 'applicant_page', 'Applicant pages never go to Google. Use Copy or Save to folder.'), null];
+  if (!googleConfigured()) return [err(res, 409, 'not_configured', GOOGLE_SETUP_LINE), null];
+  if (db.google.status === 'needs_reconnect') return [err(res, 409, 'needs_reconnect', 'Google asks you to sign in again. Press Reconnect Google.'), null];
+  if (db.google.status !== 'connected') return [err(res, 409, 'not_connected', 'Google is not connected for this company. Connect it in Manage companies.'), null];
+  return [null, d];
+}
+
 function seedCompanies() {
   const main = db;
   const at = (ms) => new Date(ms).toISOString();
@@ -1716,6 +1996,8 @@ function resetFromQuery(q) {
     companies: q.get('companies') === '1',
     totalCap: q.get('totalcap') || undefined,
     maxActive: q.get('max') || undefined,
+    exportFail: q.get('exportfail') === '1',
+    google: q.get('google') || undefined,
   });
   emit('mock.reset', '*');
 }
@@ -1791,6 +2073,40 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { ok: true });
   }
 
+  // Google's redirect back comes without the session cookie (SameSite=Strict), so, like the
+  // server, it is found by its single-use state and needs no sign-in here.
+  if (p === '/api/connections/google/callback' && m === 'GET') {
+    const st = url.searchParams.get('state') || '';
+    const target = GOOGLE_STATES.has(st) ? companyById(GOOGLE_STATES.get(st)) : null;
+    GOOGLE_STATES.delete(st);
+    let reason = 'invalid';
+    if (target) {
+      withDb(target, () => {
+        if (url.searchParams.get('error')) {
+          reason = 'denied';
+          log('connection.failed', 'member', db.owner.name, { details: { provider: 'google', reason } });
+          return;
+        }
+        const was = db.google.status;
+        db.google = { ...db.google, status: 'connected', email: 'coach@example.com' };
+        reason = 'connected';
+        log('connection.connected', 'member', db.owner.name, { details: { provider: 'google', account_email: 'coach@example.com', reconnected: was === 'connected' || was === 'needs_reconnect' } });
+      });
+    }
+    res.writeHead(303, { Location: `/?google=${reason}`, 'Referrer-Policy': 'no-referrer' });
+    return res.end();
+  }
+  // The fake Google sign-in page (the real one is accounts.google.com).
+  if (p === '/api/__mock/google/consent' && m === 'GET') {
+    const st = encodeURIComponent(url.searchParams.get('state') || '');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    return res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Fake Google sign-in</title></head>
+<body style="font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;line-height:1.5">
+<h1 style="font-size:1.3rem">Fake Google sign-in (dev mock)</h1>
+<p>Nightshift wants to: make drafts in your Gmail, and see and make the Drive files it creates. Signing in as coach@example.com.</p>
+<p><a href="/api/connections/google/callback?state=${st}&code=mock-code">Continue</a> &nbsp; <a href="/api/connections/google/callback?state=${st}&error=access_denied">Cancel</a></p>
+</body></html>`);
+  }
   if (!authed(req)) return err(res, 401, 'unauthorized', 'Sign in first.');
 
   if (p === '/api/logout' && m === 'POST') {
@@ -1934,13 +2250,23 @@ const server = http.createServer(async (req, res) => {
       db.chatPending = false;
       // Asking for a module unlocks it early (P1.4 unlockOnRequest), the way simulated chat does.
       const asked = [['load map', 'load_map'], ['keyring', 'keyring'], ['scoreboard', 'scoreboard'], ['trust', 'trust_ladder'], ['specialist', 'roster']]
-        .find(([w]) => text.toLowerCase().includes(w));
-      if (asked && !flags.phase0 && db.p1.modules[asked[1]] !== 'unlocked') {
+        .find(([w]) => text.toLowerCase().includes(w))
+        // "Where are my drafts?" asks for the Drafts list (same words as simulated chat).
+        || (DRAFTS_ASK.test(text.toLowerCase()) ? ['drafts', 'drafts'] : null)
+        // "Can you put this in my Gmail?" asks for Gmail and Drive (same words as simulated chat).
+        || (/\b(gmail|google|drive)\b/.test(text.toLowerCase()) ? ['google', 'google'] : null);
+      if (asked?.[1] === 'google' && !googleAvailable()) {
+        // As the server: fixed words, nothing opened.
+        say(`Noted. ${db.company.template === 'highsignal' ? GOOGLE_HS_LINE : GOOGLE_SETUP_LINE}`);
+      } else if (asked && !flags.phase0 && db.p1.modules[asked[1]] !== 'unlocked') {
         if (db.p1.offer?.module === asked[1]) db.p1.offer = null;
         log('module.requested', 'member', db.owner.name, { details: { module: asked[1], via: 'chat' } });
         if (asked[1] === 'load_map') seedLoadItems();
         unlockModule(asked[1]);
         say('Done. It is open now.');
+      } else if (text.toLowerCase().includes('long answer')) {
+        // Dev check for the bubble cap: an eight-sentence answer, as a real question can get.
+        say('I ran one web search, and it found these youth clubs in the area: a city league run across community centres for ages 11 to 14, a club association for ages 4 to 18, a downtown club, a youth program in the north end, and a suburban club for ages 5 to 17. The results were thin in places, since some were directories or older pages with no fees listed, so check current details on the website of each club. Most run a fall and a winter season. Fees run from about 150 to 600 dollars a season. Some include a jersey. Travel teams cost more. If you want a proper list with locations, ages and contact pages, tell me what it is for. Then I will draft a brief for Drafter to put it together.');
       } else {
         const c = counts();
         say(c.total ? `${c.needs_you + c.done} of ${c.total} drafted so far. Nothing goes out without you.` : 'Noted. Confirm the brief when it reads right to you.');
@@ -1976,6 +2302,104 @@ const server = http.createServer(async (req, res) => {
     const open = db.inbox.filter((i) => i.state === 'open');
     const resolved = db.inbox.filter((i) => i.state !== 'open').sort((a, b) => (b.resolved_at > a.resolved_at ? 1 : -1)).slice(0, 20);
     return send(res, 200, { items: [...open, ...resolved] });
+  }
+  // Drafts you can use: Copy and Save on every draft page, then the Drafts list once unlocked.
+  if ((mm = /^\/api\/inbox\/([^/]+)\/(text|export)$/.exec(p))) {
+    const d = mockDraft(mm[1]);
+    if (!d) return err(res, 404, 'not_found', 'No such draft.');
+    if (mm[2] === 'text' && m === 'GET') return send(res, 200, { title: draftTitle(d.result, d.item), text: renderCopyText(d.result, d.item) });
+    if (mm[2] === 'export' && m === 'POST') {
+      if (flags.exportFail) return err(res, 409, 'blocked_folder', 'Drafts are never saved inside the High Signal folder. Nothing was saved.');
+      const day = localKey(nowMs());
+      const hs = db.company.template === 'highsignal';
+      const slug = String(db.company.name || 'company').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+      // As the server: only a company's own folder outside the shared workspace; else Nightshift's exports folder.
+      const own = !hs && db.company.workspace_dir && !/[\\/]nightshift[\\/]workspace([\\/]|$)/i.test(db.company.workspace_dir);
+      const where = own ? 'company' : 'exports';
+      const reason = hs ? 'highsignal' : own ? 'own_folder' : db.company.workspace_dir ? 'workspace' : 'default';
+      const folder = own
+        ? db.company.workspace_dir + '\\' + DRAFTS_FOLDER
+        : 'C:\\projects\\nightshift\\exports\\' + slug;
+      const title = draftTitle(d.result, d.item);
+      db.exported = db.exported || {};
+      let n = 1;
+      while (db.exported[draftFileName(day, title, n)]) n++;
+      const file = draftFileName(day, title, n);
+      // The mock writes nothing to disk; it keeps the text the file would hold.
+      db.exported[file] = renderDraftFile(d.result, d.item, { company: db.company.name, agent: d.agent, day, status: d.status });
+      log('draft.exported', 'member', db.owner.name, { details: { file, needs_you_id: d.item.id, where, reason, status: d.status } });
+      evaluate();
+      return send(res, 200, { file, path: folder + '\\' + file, folder, where, reason, agents_read: where === 'company' });
+    }
+  }
+  // Copy is logged once it worked (Phase 1.7).
+  if ((mm = /^\/api\/inbox\/([^/]+)\/copied$/.exec(p)) && m === 'POST') {
+    const d = mockDraft(mm[1]);
+    if (!d) return err(res, 404, 'not_found', 'No such draft.');
+    log('draft.copied', 'member', db.owner.name, { details: { needs_you_id: d.item.id } });
+    evaluate();
+    return send(res, 200, { ok: true });
+  }
+  // Gmail and Drive: the owner's two buttons. Nothing is ever sent.
+  if ((mm = /^\/api\/inbox\/([^/]+)\/(gmail-draft|drive)$/.exec(p)) && m === 'POST') {
+    const [refused, d] = googleGuard(res, mm[1]);
+    if (refused !== null) return refused;
+    if (mm[2] === 'gmail-draft') {
+      const raw = body.to == null ? '' : body.to;
+      if (typeof raw !== 'string' || /[\r\n]/.test(raw)) return err(res, 400, 'bad_request', 'To must be plain email addresses separated by commas.');
+      const to = raw.split(',').map((x) => x.trim()).filter(Boolean);
+      if (to.length > 10) return err(res, 400, 'bad_request', 'To can have at most 10 addresses.');
+      const bad = to.find((x) => !/^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/.test(x));
+      if (bad) return err(res, 400, 'bad_request', `"${bad.slice(0, 60)}" is not a plain email address. Use addresses like name@example.com, separated by commas.`);
+      log('draft.gmail_drafted', 'member', db.owner.name, { details: { needs_you_id: d.item.id, recipients: to.length } });
+      return send(res, 200, { ok: true, recipients: to.length, gmail_url: 'https://mail.google.com/mail/u/0/#drafts' });
+    }
+    db.google.folder = true;
+    db.google.docs += 1;
+    const fileId = `mock-doc-${db.google.docs}`;
+    log('draft.drive_saved', 'member', db.owner.name, { details: { needs_you_id: d.item.id, file_id: fileId } });
+    return send(res, 200, { ok: true, file_id: fileId, web_view_link: `https://docs.google.com/document/d/${fileId}/edit`, folder: 'Nightshift drafts' });
+  }
+  if (p.startsWith('/api/connections/google')) {
+    if (!googleConfigured()) return err(res, 409, 'not_configured', GOOGLE_SETUP_LINE);
+    if (db.company.template === 'highsignal') return err(res, 403, 'highsignal', GOOGLE_HS_LINE);
+    if (p === '/api/connections/google' && m === 'GET') return send(res, 200, googleStateShape());
+    if (p === '/api/connections/google/start' && m === 'POST') {
+      if (db.p1.modules.google !== 'unlocked') return err(res, 403, 'locked', 'Gmail and Drive is not open yet. Ask Chief for it, or wait for the offer.');
+      const st = randomUUID().replace(/-/g, '');
+      GOOGLE_STATES.set(st, db.company.id);
+      return send(res, 200, { url: `http://${req.headers.host}/api/__mock/google/consent?state=${st}` });
+    }
+    if (p === '/api/connections/google/disconnect' && m === 'POST') {
+      if (db.google.status !== 'connected' && db.google.status !== 'needs_reconnect') return err(res, 409, 'not_connected', 'Google is not connected for this company.');
+      const email = db.google.email;
+      db.google = { ...db.google, status: 'disconnected', email: null };
+      log('connection.disconnected', 'member', db.owner.name, { details: { provider: 'google', account_email: email, revoked: true } });
+      return send(res, 200, googleStateShape());
+    }
+  }
+  if (p === '/api/drafts' && m === 'GET') {
+    if (db.p1.modules.drafts !== 'unlocked') return err(res, 403, 'locked', 'The Drafts list is not open yet.');
+    const q = (url.searchParams.get('q') || '').trim().toLowerCase();
+    const filter = url.searchParams.get('filter') || 'all';
+    if (!['all', 'waiting', 'approved', 'sent_back'].includes(filter)) return err(res, 400, 'bad_request', 'filter must be all, waiting, approved or sent_back.');
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 50), 1), 100);
+    const offset = Math.max(Number(url.searchParams.get('offset') || 0), 0);
+    const rows = db.inbox.filter((i) => i.kind === 'draft_review').map((i) => mockDraft(i.id)).filter(Boolean)
+      .filter((d) => !q || d.title.toLowerCase().includes(q) || String(d.item.subject_label || '').toLowerCase().includes(q))
+      .sort((a, b) => (b.item.created_at > a.item.created_at ? 1 : b.item.created_at < a.item.created_at ? -1 : 0));
+    const group = (st) => (st === 'approved_edited' ? 'approved' : st);
+    const counts = { all: rows.length, waiting: 0, approved: 0, sent_back: 0 };
+    for (const d of rows) if (counts[group(d.status)] != null) counts[group(d.status)]++;
+    const picked = rows.filter((d) => filter === 'all' || group(d.status) === filter);
+    return send(res, 200, {
+      drafts: picked.slice(offset, offset + limit).map((d) => ({
+        id: d.item.id, task_id: d.item.task_id, title: d.title, subject_label: d.item.subject_label || null, agent_name: d.agent,
+        kind: d.result?.rule_checks ? 'page' : 'draft', status: d.status, status_label: STATUS_LABEL[d.status],
+        created_at: d.item.created_at, resolved_at: d.item.resolved_at,
+      })),
+      total: picked.length, counts, limit, offset,
+    });
   }
   if ((mm = /^\/api\/inbox\/([^/]+)$/.exec(p)) && m === 'GET') {
     const item = db.inbox.find((i) => i.id === mm[1]);
@@ -2059,6 +2483,89 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { brief_id: handOff(item).id });
   }
   if (p === '/api/agents' && m === 'GET') return send(res, 200, { agents: agentsState() });
+
+  // Agent settings (Phase 1.6). Every write answers with the fresh view.
+  if ((mm = /^\/api\/agents\/([^/]+)(\/.*)?$/.exec(p))) {
+    const a = anyAgent(mm[1]);
+    if (!a) return err(res, 404, 'not_found', 'No such agent.');
+    const rest = mm[2] || '';
+    if (!rest && m === 'GET') return send(res, 200, settingsView(a));
+    if (!rest && m === 'PATCH') {
+      const keys = Object.keys(body);
+      const badKey = keys.find((k) => k !== 'name' && k !== 'model');
+      if (badKey) return err(res, 400, 'bad_request', `${badKey} cannot be changed here.`);
+      if (!keys.length) return err(res, 400, 'bad_request', 'Send a name or a model.');
+      if (body.name !== undefined) {
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        if (!name) return err(res, 400, 'bad_request', 'Give it a name.');
+        if (name.length > 24) return err(res, 400, 'bad_request', 'A name can be at most 24 characters.');
+        if (/[\u0000-\u001F\u007F]/.test(name)) return err(res, 400, 'bad_request', 'That name has characters that are not allowed.');
+        if (a === db.chief && !a.name) return err(res, 409, 'not_named', 'Name Chief first, in the message box.');
+        const taken = [db.chief, ...db.agents].some((x) => x !== a && x.name && x.name.toLowerCase() === name.toLowerCase());
+        if (taken) return err(res, 400, 'bad_request', 'Another agent already has that name.');
+        if (name !== a.name) {
+          log('agent.renamed', 'member', db.owner.name, { details: { from: a.name, to: name } });
+          a.name = name;
+          if (db.worker.id === a.id) db.worker.name = name;
+        }
+      }
+      if (body.model !== undefined) {
+        if (!MODELS.some((x) => x.id === body.model)) return err(res, 400, 'bad_request', `Pick one of these models: ${MODELS.map((x) => x.label).join(', ')}.`);
+        if (body.model !== a.model) {
+          log('agent.updated', 'member', db.owner.name, { details: { agent_id: a.id, fields: ['model'], model: { from: a.model, to: body.model } } });
+          a.model = body.model;
+        }
+      }
+      return send(res, 200, settingsView(a));
+    }
+    if (rest === '/rules' && m === 'POST') {
+      let typeKey = null;
+      if (body.type_key) {
+        if (a === db.chief) return err(res, 400, 'bad_request', "Chief's rules cover all its work.");
+        if (!mockKinds(a).some((k) => k.type_key === body.type_key)) return err(res, 400, 'bad_request', 'This agent does not do that kind of work.');
+        typeKey = body.type_key;
+      }
+      const bad = mockAddRule(a, { text: body.text, typeKey, source: 'owner' });
+      if (bad) return err(res, bad[0], bad[1], bad[2]);
+      return send(res, 201, settingsView(a));
+    }
+    let rr;
+    if ((rr = /^\/rules\/([^/]+)\/remove$/.exec(rest)) && m === 'POST') {
+      const rule = db.rules.find((r) => r.id === rr[1] && r.agent_id === a.id);
+      if (!rule) return err(res, 404, 'not_found', 'No such rule.');
+      if (!rule.removed_at) {
+        rule.removed_at = now();
+        log('agent.rule_removed', 'member', db.owner.name, { details: { agent_id: a.id, type: rule.type_key, source: rule.source, rule_id: rule.id, text: rule.text } });
+      }
+      return send(res, 200, settingsView(a));
+    }
+    if (rest === '/lessons/remove' && m === 'POST') {
+      const list = lessonsOf(a);
+      let i = Number.isInteger(body.index) ? body.index : typeof body.text === 'string' ? list.indexOf(body.text) : -2;
+      if (i === -2) return err(res, 400, 'bad_request', 'Say which lesson to remove.');
+      if (i < 0 || i >= list.length || (typeof body.text === 'string' && list[i] !== body.text)) {
+        return err(res, 409, 'stale', 'That lesson is no longer there. Look again and try once more.');
+      }
+      const [removed] = list.splice(i, 1);
+      log('agent.lesson_removed', 'member', db.owner.name, { details: { agent_id: a.id, index: i, text: removed } });
+      return send(res, 200, settingsView(a));
+    }
+    if ((rr = /^\/trust\/([a-z0-9_]{1,60})\/demote$/.exec(rest)) && m === 'POST') {
+      if (a === db.chief) return err(res, 409, 'no_rungs', 'Chief has no rungs.');
+      if (db.p1.modules.trust_ladder !== 'unlocked') return err(res, 403, 'locked', 'The Trust Ladder is not open yet.');
+      const t = db.p1.trust[a.id]?.[rr[1]];
+      if (!t) return err(res, 404, 'not_found', 'This agent does not do that kind of work.');
+      if (t.rung === 'shadow') return err(res, 409, 'bottom_rung', 'It is already on the bottom rung, Shadow.');
+      const from = t.rung;
+      t.rung = RUNGS[RUNGS.indexOf(from) - 1];
+      t.streak = 0;
+      t.since_sample = 0;
+      log('trust.demoted', 'member', db.owner.name, { details: { type: rr[1], from, to: t.rung, reason: 'owner' } });
+      say(`${a.name} is back to ${RUNG_NAME[t.rung]} on ${typeLabel(rr[1]).toLowerCase()} because you moved it down. Five clean ones in a row earn it back.`, 'notice');
+      return send(res, 200, settingsView(a));
+    }
+    return err(res, 404, 'not_found', 'Not found.');
+  }
 
   // Claude connection (K.1 to K.3).
   if (p === '/api/claude/check' && m === 'POST') {

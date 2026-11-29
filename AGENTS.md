@@ -6,7 +6,8 @@ Owner: Michael Jonsson. To change a rule, change it here.
 
 ## 1. Red lines
 
-- No agent accepts, rejects or contacts an applicant. A person decides.
+- No agent accepts or rejects an applicant. A person decides.
+- No agent contacts anyone unless the company's owner has removed the red line "Never contact anyone" and switched contact on for that agent in its settings. Every new company starts with that red line. The High Signal sample keeps it locked and can never contact an applicant.
 - At the Shadow rung an agent reads and drafts. Nothing leaves the machine.
 - The High Signal project folder and its database are read only. Never edit that folder.
 - Never use `bypassPermissions`.
@@ -53,7 +54,7 @@ Owner: Michael Jonsson. To change a rule, change it here.
 1. **One next step.** Chief offers exactly one thing at a time, at most one new piece a day.
 2. **Reveal on evidence.** A module appears only when an event in the owner's activity earns it. Locked modules show as dim outlines.
 3. **Real work is the reward.** No points or badges. Every session ends with a task done and the next thing in view.
-4. **Rules lead, the model speaks.** What to offer next is decided by plain rules over the event log. The model only words it.
+4. **Rules lead, the model speaks.** What to offer next is decided by plain rules over the event log. The model only words it. The model may label the owner's work and name things in the owner's words. It never decides whether something is offered, which kind, or when.
 5. **Ask, never assume.** Access, spending and red-line actions always pause for a person.
 6. **One log.** Triggers, scoreboard and audit trail all read from the one event record.
 7. **Early on request.** Asking for a module unlocks it. The path is a default, not a fence.

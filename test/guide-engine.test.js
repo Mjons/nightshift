@@ -75,7 +75,10 @@ function alignNoon() {
   m.clock.advance(add);
 }
 
-async function makeCompany({ startedDaysAgo = 2 } = {}) {
+// The Drafts list (Phase 1.5) sits second in the framework and counts approvals, which most tests
+// here make for the Roster and Trust Ladder. It starts unlocked in this file so those tests keep
+// judging the five Phase 1 pieces; test/drafts.test.js covers the Drafts offer itself.
+async function makeCompany({ startedDaysAgo = 2, drafts = 'unlocked' } = {}) {
   const slug = 'test-' + crypto.randomBytes(4).toString('hex');
   const one = async (sql, params) => (await q(sql, params)).rows[0];
   const company = await one(
@@ -91,6 +94,7 @@ async function makeCompany({ startedDaysAgo = 2 } = {}) {
     [cid, reader.id, ttApp.id, drafter.id, ttGen.id]);
   await q(`insert into module_state (company_id, module, status)
            select $1, m, 'locked' from unnest(array['load_map','roster','trust_ladder','keyring','scoreboard']) m`, [cid]);
+  await q(`insert into module_state (company_id, module, status) values ($1, 'drafts', $2)`, [cid, drafts]);
   const thread = await one(`insert into thread (company_id, title) values ($1, 'Chief') returning *`, [cid]);
   const brief = await one(
     `insert into brief (company_id, task_type_id, state, worker_agent_id) values ($1, $2, 'confirmed', $3) returning *`,

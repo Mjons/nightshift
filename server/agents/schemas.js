@@ -13,7 +13,7 @@ export const BRIEF_FIELDS = ['goal', 'done_looks_like', 'limits', 'check_in', 'a
 export const RULES = ['revenue', 'role', 'track_record'];
 export const STATUSES = ['shown', 'not_shown', 'unclear'];
 /** Modules Chief may unlock early when the owner plainly asks (P1.3). */
-export const UNLOCK_MODULES = ['load_map', 'roster', 'trust_ladder', 'keyring', 'scoreboard'];
+export const UNLOCK_MODULES = ['load_map', 'drafts', 'roster', 'trust_ladder', 'keyring', 'scoreboard', 'google'];
 /**
  * What the model writes when there is no unlock request. A plain string instead of JSON null,
  * because a string enum is the most reliably supported structured output shape. validate()

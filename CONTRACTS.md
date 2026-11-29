@@ -59,6 +59,7 @@ import { logEvent, bus } from './server/events/log.js';
 | `tool.called` | agent | task or brief | `{ run_id, tool, input_summary }` |
 | `tool.denied` | agent | task or brief | `{ run_id, tool, input_summary, reason, red_line }` |
 | `draft.delivered` | agent | task | `{ needs_you_id }` |
+| `draft.exported` | member | task | `{ file, needs_you_id, where: 'company'|'exports', reason, status }` (Phase 1.5, D.2: the owner pressed Save to folder) |
 | `result.approved_untouched`, `result.approved_edited`, `result.sent_back` | member | task | `{ agent_id, type, note? }` |
 | `needs_you.opened` | system | needs_you | `{ kind }` |
 | `needs_you.resolved` | member | needs_you | `{ kind, action }` |
@@ -224,7 +225,7 @@ All JSON. Server binds `127.0.0.1` only. Session cookie `ns_session` (httpOnly, 
 | POST `/api/logout` | | 200 `{ ok }` |
 | GET `/api/thread` | | `{ thread_id, messages: [Message] }` |
 | POST `/api/chief/name` | `{ name }` (1 to 24 chars) | 200 `{ ok }`. 409 unless stage is `name_chief`. |
-| POST `/api/chief/message` | `{ text }` (1 to 2000 chars) | 202 `{ ok }`. In `ask` it is the answer and starts the brief draft. In `brief_review`/`working`/`results` it is free chat. 409 `busy` in `drafting` or while a chat reply is pending. |
+| POST `/api/chief/message` | `{ text }` (1 to 2000 chars) | 202 `{ ok }`. In `ask` it is the answer and starts the brief draft. In `brief_review`/`working`/`results` it is free chat. While the daily question is open, a message ending in "?" is free chat and the daily question stays open; any other message is the daily answer. 409 `busy` in `drafting` or while a chat reply is pending. |
 | GET `/api/briefs/:id` | | `{ brief: Brief }` |
 | PATCH `/api/briefs/:id` | any of `goal, done_looks_like, limits, check_in, access_needed` | `{ brief }`. 409 unless state is `draft`. |
 | POST `/api/briefs/:id/confirm` | | `{ ok, tasks: n }`. 409 unless `draft`. |
@@ -323,7 +324,7 @@ Everything above still holds unless this part changes it. Rules live in `AGENTS.
 - `logEvent` stamps `ts` from `clock.now()` (override with `e.ts`).
 - Migration `003_phase1.sql` (read it): `load_item`, `pending_action`, `boss`; new columns on `task_type`, `agent`, `brief`, `task`, `trust`, `module_state`, `offer`, `access_grant`, `needs_you`; a `general` task type and a `Drafter` worker (playbook `general-draft`) per company; the Phase 0 applicant brief marked `standing`.
 - `.env` gains `KEYRING_KEY` (64 hex chars) and `SAMPLE_STATUS_URL` (role `highsignal_status_writer`: SELECT (id, status) and UPDATE (status) on `applicant`, nothing else). `scripts/upgrade.js` adds both on every start. Dev: both are in this workspace's `.env`.
-- `config/nightshift.config.json`: `agents['general-draft']`, `general_draft`, `chief.chat_max_sentences`, `trust`, `keyring`, `boss`, `sample_feed`, `guide`.
+- `config/nightshift.config.json`: `agents['general-draft']`, `general_draft`, `chief.chat_max_sentences`, `chief.answer_max_sentences`, `chief.web_search`, `chief.max_web_searches`, `trust`, `keyring`, `boss`, `sample_feed`, `guide`.
 - `config/frameworks/founder.json`: the five Phase 1 unlocks with `title`, `hint`, `when`, `say`, `cta`, `repeat`.
 - `sample/highsignal/applicants.pool.json`: 16 invented applicants for the sample feed.
 - `server/guide/effects.js` maps a module to the handler that runs when its offer is accepted.
@@ -390,14 +391,16 @@ Job changes:
 
 Inputs and outputs:
 - `chief_brief` input: Phase 0 shape, but `day_one_task` is now named `task: { key, label, description }`, plus `worker_name`, plus optional `item: { title, detail }` when the brief comes from a Load Map item. Phase 0 callers pass `task` = the applicant review task. Output: BriefDraft, unchanged.
-- `chief_chat` output: `{ reply, unlock_request }`. `reply` is at most `config.chief.chat_max_sentences` sentences (the prompt says so; the server trims anything longer at a sentence boundary). `unlock_request` is one of `load_map`, `roster`, `trust_ladder`, `keyring`, `scoreboard` or `null`: set only when the owner plainly asks to see or use that module now. Chief never claims something will happen that has no rule or tool behind it (for example that new applicants are prepped automatically, unless `context.standing` says a standing brief exists).
+- `chief_chat` output: `{ reply, unlock_request }`. `reply` is at most `config.chief.chat_max_sentences` sentences (the prompt says so; the server trims anything longer at a sentence boundary). `unlock_request` is one of `load_map`, `drafts` (Phase 1.5, D.4), `roster`, `trust_ladder`, `keyring`, `scoreboard` or `null`: set only when the owner plainly asks to see or use that module now. Chief never claims something will happen that has no rule or tool behind it (for example that new applicants are prepped automatically, unless `context.standing` says a standing brief exists).
   - New `context` fields: `day`, `modules` (module -> status), `open_offer` (say or null), `standing` (bool), `load_map_counts` (or null).
+  - Phase 1.4 (ask Chief anything): input adds `red_lines`, `max_sentences` (the cap the server chose: `config.chief.answer_max_sentences` for a question, else `chat_max_sentences`; the server trims to the same number) and `framework: { limits: { first_offer_day }, unlocks: [{ title, hint }] }` (what earns each module, for the guide in `server/chief/guide.js`). `context` adds `daily_question_open` (bool), `needs_you: [{ kind, title }]` (open, oldest first, at most 8), `agents: [{ name, role: chief|worker|specialist, task, rung, streak }]`, `progress: { briefs_done, most_handed_off_one_type, active_days }`, `spend: { today_usd, cap_usd }` and `recent: [{ what, when }]` (at most 10 plain-labelled events, newest first; run, tool and message events left out). All read only.
+  - Phase 1.4 web search: input adds `company_web_search` (the switch) and `web_search` + `max_web_searches` (whether Chief may search in this run: switch on and `config.chief.web_search`, limit `config.chief.max_web_searches`). Then `chief_chat` at rung `none` gets the tool WebSearch only, gated per run like workers; `max_turns` 6. Every other Chief purpose has no tools. GET /api/companies rows add `web_search`.
 - `chief_loadmap`: input `{ owner_name, chief_name, company_name, text, existing: [{ title, bucket, state }], task_types: [{ key, label }] }` -> LoadMapDraft `{ say, items: [{ title, detail, bucket: 'keep'|'hand_off', reason, type_key, type_label }] }`, at most 8 items, titles at most 80 characters, `type_key` lower_snake (an existing key when one fits, else a new short one), `type_label` short singular noun phrase, lower case ("member follow-up"), read as "6 member follow-up tasks". Items already in `existing` are not repeated. Something only the owner should do (pricing, refunds, relationships, red lines) is `keep`.
 - `general_draft`: input `{ item: { title, detail }, brief: {...five fields}, worker_name, lessons, sample_dir, web_search, max_web_searches }` -> GeneralDraft `{ title, summary, draft, assumptions: string[], questions: string[], sources: string[] }`. `draft` is plain text, at most 6000 characters. Tools at shadow and up: Read, Glob, Grep inside `sample_dir`, WebSearch (capped). No DB tools, no action tools.
 - `applicant_review` at copilot, solo, silent: Shadow tools plus `mcp__highsignal__request_mark_reviewed({ applicant_id })`. The playbook tells it to request the mark only after the page is written and only for the applicant it was given.
 - RunResult gains `actions: [{ action, params }]` (empty array when none). The worker drops any request whose `applicant_id` is not the job's applicant.
 - Gate: action tool names are allowed only at their rungs and only by exact name. Everything in Phase 0's red-line rules stays.
-- Simulate covers every purpose. Simulated `chief_loadmap` splits the text on sentence and "and" boundaries into up to 4 items; simulated `general_draft` writes a short draft headed `[SIMULATED]`; simulated `applicant_review` at copilot+ requests `mark_reviewed`; simulated `chief_chat` sets `unlock_request` when the text contains "load map", "keyring", "scoreboard", "trust" or "specialist".
+- Simulate covers every purpose. Simulated `chief_loadmap` splits the text on sentence and "and" boundaries into up to 4 items; simulated `general_draft` writes a short draft headed `[SIMULATED]`; simulated `applicant_review` at copilot+ requests `mark_reviewed`; simulated `chief_chat` sets `unlock_request` when the text contains "load map", "keyring", "scoreboard", "trust" or "specialist"; Phase 1.5 adds `drafts` for "where ... draft(s)", "all/my/old/past/every drafts" and "drafts list".
 
 ## P1.4 Guide engine (Worker 1)
 
@@ -644,3 +647,159 @@ Why: the owner runs several projects (a kids' basketball club, High Signal, ...)
 | Server | `m/server` | everything under `server/` except migrations, `server/clock.js`, `server/events/log.js`; `scripts/` only where `getCompany()` is used; new `test/companies.test.js`; existing tests only where a fixture must change (never weaken an assertion) |
 | Client | `m/client` | `client/*` |
 | Lead | `main` | migrations, config, docs |
+
+---
+
+# Drafts you can use (Phase 1.5)
+
+Why: an approved draft lived only in `task.result`, reachable from the short Done list. The owner asked "where do the drafts go?". Step 1 of 3. Rules still live in `AGENTS.md`.
+
+## D.1 One renderer
+- `server/flow/draft-text.js` (pure, no database or files): `renderCopyText(result, item)`, `renderDraftFile(result, item, { company, agent, day, status })`, `renderDraftBody`, `draftTitle`, `draftStatus(item)` (`waiting`, `approved`, `approved_edited`, `sent_back`), `STATUS_LABEL`, `safeFileTitle`, `draftFileName(day, title, n)`. Both shapes (ApplicantPage, GeneralDraft). Copy = `# title` + body; the file = `# title`, a header (Company, Drafted by, Date, Status), `---`, the same body. Agent text is written as text, control characters dropped. The dev mock imports the same file.
+
+## D.2 Copy and Save to folder (not gated)
+| Method and path | Returns |
+| --- | --- |
+| GET `/api/inbox/:id/text` | `{ title, text }`; 404 unless a `draft_review` item of this company with a result |
+| POST `/api/inbox/:id/export` | `{ file, path, folder, where: 'company'|'exports', reason: 'own_folder'|'highsignal'|'default'|'workspace'|'sample', agents_read }`; 404 as above; 409 `folder_missing` (company folder gone), `blocked_folder` (would land in the High Signal folder or the shared workspace), `too_many`; 500 `save_failed` |
+- Folder: a company's own folder outside the shared workspace -> `<workspace_dir>/nightshift-drafts` (`agents_read: true`, its own agents only). Everything else -> Nightshift's exports folder `<ROOT>/exports/<slug>` (git-ignored, outside `workspace`, so `checkWorkspaceDir` can never hand it to agents; `agents_read: false`): High Signal, no folder of its own (the shared default), an own folder inside the shared workspace (`<ROOT>/workspace` or the configured default folder, which every default-folder company's agents read), and any target inside `SAMPLE_PROJECT_DIR`. A target is refused (409) when its real path is inside the High Signal folder or the shared workspace; the check runs before the folder is made and again after. File name `<company local day> <safe title>.md`, then ` (2)`, ` (3)`, exclusive create. Logs `draft.exported`.
+- Only `server/routes/drafts.js` calls `exportDraft` (a test checks this): session and `X-Nightshift` like every write.
+
+## D.3 The Drafts list (module `drafts`, 403 `locked` while locked)
+| Method and path | Query | Returns |
+| --- | --- | --- |
+| GET `/api/drafts` | `q` (title search, at most 100), `filter` = `all`/`waiting`/`approved`/`sent_back`, `limit` 1 to 100 (50), `offset` | `{ drafts: [{ id (needs_you id), task_id, title, subject_label, agent_name, kind: 'page'|'draft', status, status_label, created_at, resolved_at }], total, counts: { all, waiting, approved, sent_back }, limit, offset }` |
+- Every `draft_review` item of the company, newest first. `approved` covers approved as is and with edits. Each row opens the existing draft page (`GET /api/inbox/:id`).
+
+## D.4 The module
+- `config/frameworks/founder.json`: `drafts` second, after `load_map`; `when: { event: ['result.approved_untouched', 'result.approved_edited'], count: 4 }`; say "You have {count} finished drafts. Want one place to find them?", cta "Show me". Accept effect: none (`effects.js`).
+- Triggers: `when.event` may be one kind or a list of kinds that count toward one total (`eventKinds(when)`).
+- Migration `007_drafts.sql` adds the locked row for every company; new companies get it from `FRESH_MODULES`. State: `modules.drafts`; `next_locked` follows framework order.
+- Early on request: `drafts` is in `UNLOCK_MODULES` (schemas), `UNLOCKABLE` (chat.js, shapes.js) and the chat prompt's module list, which says asking where the drafts are counts.
+- Client: a Drafts link in the header (next to Activity) only once unlocked; it opens a drawer with search, filters and rows. Unlocking (offer or chat) opens the drawer once.
+
+---
+
+# Agent settings (Phase 1.6)
+
+Why: agents could not be seen or changed anywhere. Step 2 of 3. Settings open from where the agents already are; nothing new sits on screen before that. No contact switch and no contact tool here (that is its own later step). Rules still live in `AGENTS.md`.
+
+## S.1 Data and config
+- Migration `008_agent_rules.sql`: table `agent_rule` (`id`, `company_id`, `agent_id`, `task_type_id` null = all its work, `text` 1 to 300, `source` `send_back`|`owner`, `source_task_id`, `created_by`, `created_at`, `removed_at`, `removed_by`). Never deleted: removing sets `removed_at`. Grants: select, insert, update.
+- Config `models.allowed: [{ id, label }]`: Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`), Haiku 5.5 (`claude-haiku-5-5`). The server refuses any other id. Runs already read `agent.model`, so a change applies from the agent's next run.
+- Limits: at most 10 active rules per agent and kind of work (all its work is its own group of 10), 300 characters each after spaces are made single. Names 1 to 24 characters, one line, not another active agent's name in the company (any case).
+
+## S.2 Routes (session, `X-Nightshift` on writes, every query by the session's company)
+An agent of another company, a retired agent, or an id that is not a uuid is a 404. Every write answers with the same body as the GET.
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| GET `/api/agents/:id` | | AgentSettings (S.3) |
+| PATCH `/api/agents/:id` | `{ name?, model? }` (nothing else) | AgentSettings; 400 bad name or model; 409 `not_named` for a Chief with no name yet |
+| POST `/api/agents/:id/rules` | `{ text, type_key? }` (no type_key = all its work; Chief only all its work) | 201 AgentSettings; 400 too long or a kind of work it does not do; 409 `too_many_rules`. The same words again (any case, same kind) are not added twice. |
+| POST `/api/agents/:id/rules/:ruleId/remove` | | AgentSettings; 404 a rule of another agent. Removing twice does nothing. |
+| POST `/api/agents/:id/lessons/remove` | `{ index?, text? }` | AgentSettings; with both, the lesson at `index` must read `text`, else 409 `stale` |
+| POST `/api/agents/:id/trust/:typeKey/demote` | | AgentSettings; 403 `locked` before the Trust Ladder is open; 409 `no_rungs` (Chief), `bottom_rung` (Shadow); 404 unknown kind of work. There is no route up. |
+
+`POST /api/inbox/:id/resolve` takes `always: true|false` (default false). `always: true` is only for `send_back` (400 otherwise): in the same transaction the note also becomes a rule (`source 'send_back'`, `source_task_id`) for the task's agent and kind of work. A note over 300 characters, or a full kind of work, refuses the whole send-back with a plain message.
+
+## S.3 AgentSettings
+```js
+{ agent: {
+    id, name, kind: 'chief'|'worker', role: 'chief'|'specialist'|'worker', status, model, model_label,
+    does,                                    // plain sentence
+    work: [{ type_key, type_label }],        // kinds of work (empty for Chief)
+    tools: [{ type_key, type_label, rung, runs, reads_folder, web_search, max_web_searches, database_read,
+              actions: [{ action, label, how }], lines: [plain sentences] }],   // from rungs.toolsFor (workers) or chiefSearch (Chief)
+    spend: { today_usd, cap_usd },           // checkSpend for this agent, raises included; caps stay in config
+    red_lines, red_lines_where,              // the company's, read only, and where they are edited today
+    playbook: { title, text },               // the worker's playbook file; a short plain summary for Chief
+    rules: [{ id, text, source, created_at, type_key, type_label }],   // active only; all-work first
+    lessons: [{ index, text }],
+    rungs: null | [{ type_key, type_label, rung, rung_label, streak, next: { rung, label, allows, earned } | null, can_move_down }],
+           // workers only, and only once module trust_ladder is unlocked
+  },
+  models: [{ id, label }],
+  limits: { name_max, rule_max, rules_per_kind } }
+```
+
+## S.4 Runs and events
+- Worker job input (`applicant_review`, `general_draft`) gains `rules: string[]`: the agent's all-work rules, then that kind's, oldest first. Chief's `chief_chat` and `chief_brief` input gains `rules: string[]` (Chief's all-work rules). `chief_loadmap` does not.
+- Prompts render them in `<owner_rules>` through the same `<`/`>` swap as every piece of data (`renderOwnerRules` in `server/chief/prompts.js`), after lessons for workers and after the red lines in Chief's system prompt, with the sentence that a rule can narrow the work, never widen it, and that red lines and the permission checks always win.
+- Events (actor member, subject agent):
+
+| kind | details |
+| --- | --- |
+| `agent.renamed` | `{ from, to }` (exists) |
+| `agent.updated` | `{ agent_id, fields: ['model'], model: { from, to } }` |
+| `agent.rule_added` | `{ agent_id, type (task_type key or null), source, rule_id, text }` |
+| `agent.rule_removed` | `{ agent_id, type, source, rule_id, text }` |
+| `agent.lesson_removed` | `{ agent_id, index, text }` |
+| `trust.demoted` | Phase 1 shape with `reason: 'owner'` and actor member when the owner moved it down |
+
+## S.5 Client
+- Chief's node (moon and name, once named) and each row under "Working for" (the name is the keyboard button) open a drawer like Activity and Drafts. Clicking the same agent again closes it; Escape closes it unless an editor inside it is open; focus returns to the opener. No header link, no menu.
+- The send-back form on every draft page has an "Always do this" switch under the note, off by default.
+- `client/dev/mock-server.js`: every route above, `always` on resolve, and scenario `p1-agents` (a rule from a send-back, two lessons, a rule for Chief, the Trust Ladder open with the Reader at Co-pilot).
+
+---
+
+# Google connection (Phase 1.7)
+
+Why: the owner copies drafts by hand into Gmail and Drive. One Google connection per company lets the owner's own button press put a draft into Gmail drafts or Drive. Nothing is ever sent. Rules still live in `AGENTS.md`.
+
+## G.1 Data and config
+- Migration `009_connections.sql`:
+  - `connection` (`id`, `company_id`, `provider` 'google', `account_email`, `scopes`, `refresh_token` (AES-256-GCM `v1:` ciphertext under `KEYRING_KEY`, '' once disconnected or refused), `status` 'connected'|'disconnected'|'needs_reconnect', `drive_folder_id`, `connected_at`, `connected_by`, `disconnected_at`, `updated_at`). Partial unique index: one row per company and provider with `status <> 'disconnected'`. Never deleted: a reconnect marks the old row disconnected and inserts a new one.
+  - `oauth_state` (`id`, `company_id`, `member_id`, `provider`, `state_hash` (sha256 of the state), `code_verifier` (encrypted), `created_at`, `expires_at` (+10 minutes), `used_at`). Single use, never deleted.
+  - Grants: select, insert, update on both. A locked `google` row in `module_state` for every company.
+- `.env` (optional): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. Both set = Google is offered; otherwise nothing Google shows and the routes answer 409 `not_configured` pointing to `docs/google-setup.md`. Neither is ever sent to the browser, logged or passed to an agent process (`runner.js` `PARENT_ONLY_ENV`, `worker.js` `SDK_ENV_DROP`). The doctor prints only "set" or "not set".
+- Scopes exactly `openid email https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/drive.file`; `access_type=offline`, `prompt=consent`, `include_granted_scopes=false`, PKCE S256. Redirect `http://127.0.0.1:<PORT or 4747>/api/connections/google/callback`.
+- Endpoints (injectable for tests, `_setGoogleEndpoints`): auth `https://accounts.google.com/o/oauth2/v2/auth`, token `https://oauth2.googleapis.com/token`, revoke `https://oauth2.googleapis.com/revoke`, userinfo `https://openidconnect.googleapis.com/v1/userinfo`, Gmail `https://gmail.googleapis.com/gmail/v1`, Drive `https://www.googleapis.com/drive/v3`, upload `https://www.googleapis.com/upload/drive/v3`.
+- Access tokens live in the server's memory only (`server/flow/google.js`), refreshed a minute before expiry and once on a 401. A refused refresh (400/401) marks the connection `needs_reconnect` and wipes the token.
+
+## G.2 Routes
+Session and `X-Nightshift` on writes, every query by the session's company, except the callback.
+
+| Method and path | Body | Returns |
+| --- | --- | --- |
+| GET `/api/connections/google` | | GoogleState (G.3); 409 `not_configured`; 403 `highsignal` |
+| POST `/api/connections/google/start` | | `{ url }` of Google's sign-in; 409 `not_configured`; 403 `highsignal`, `locked` (module not unlocked) |
+| GET `/api/connections/google/callback` | `?state&code` or `?state&error` from Google | 303 to `/?google=<connected, invalid, used, expired, denied, scopes, failed, not_configured or company>`. No session needed (the cookie is SameSite=Strict, so it does not come back from Google); does nothing without a valid, unexpired, unused state. `Referrer-Policy: no-referrer`. |
+| POST `/api/connections/google/disconnect` | | GoogleState; 409 `not_connected`. Revokes at Google (best effort), wipes the token. |
+| POST `/api/inbox/:id/gmail-draft` | `{ to? }` plain addresses, comma separated, at most 10, '' allowed | `{ ok, recipients, gmail_url: 'https://mail.google.com/mail/u/0/#drafts' }`; 400 bad To; 403 `highsignal`, `applicant_page`; 404; 409 `not_configured`, `not_connected`, `needs_reconnect`; 502 `google_unavailable`, `google_refused`, `google_busy`, `google_failed` |
+| POST `/api/inbox/:id/drive` | | `{ ok, file_id, web_view_link, folder: 'Nightshift drafts' }`; same refusals |
+| POST `/api/inbox/:id/copied` | | `{ ok: true }`; logs `draft.copied` (the client calls it after a copy worked); 404 as `/text` |
+
+- Gmail: an RFC 2822 message (To when given, Subject as RFC 2047 UTF-8 encoded words, `text/plain; charset="UTF-8"`, base64 body = the renderer's Copy text), base64url, `POST users/me/drafts`. CR, LF and control characters are stripped from every header value; addresses must be plain `local@domain`. There is no sending call anywhere (a test scans `server/` and `client/src`).
+- Drive: the folder "Nightshift drafts" (`application/vnd.google-apps.folder`) is made once per connection and remembered in `drive_folder_id` (checked with `GET files/:id?fields=id,trashed`; gone or in the bin means a new one; a reconnect to the same account keeps it). The draft goes up as `multipart/related` to `files?uploadType=multipart&fields=id,webViewLink` with metadata `{ name: '<company day> <title>', mimeType: 'application/vnd.google-apps.document', parents: [folder] }` and the Save to folder file text as `text/plain`. A `web_view_link` that is not a Google https address is replaced with `https://docs.google.com/document/d/<id>/edit`.
+- Only `server/routes/google.js` uses `server/flow/google-drafts.js` (a test checks it). No agent, queue, ticker or job imports any Google file. `rungs.js` and `gate.js` did not change; agents get no Google tool.
+
+## G.3 State
+`State.google`: `null` unless both env values are set and the company is not High Signal. Else `{ unlocked, status: 'none'|'connected'|'needs_reconnect'|'disconnected', connected, account_email }` (`account_email` only while connected or waiting for a reconnect). Never a token.
+
+## G.4 Events
+
+| kind | actor | subject | details |
+| --- | --- | --- | --- |
+| `connection.connected` | member | connection | `{ provider, account_email, reconnected }` |
+| `connection.disconnected` | member | connection | `{ provider, account_email, revoked }` |
+| `connection.needs_reconnect` | system | connection | `{ provider, account_email, reason: 'refresh_refused' or 'unreadable' }` |
+| `connection.failed` | member (who started it) | | `{ provider, reason }` (a sign-in that did not finish: expired, denied, scopes, failed, not_configured, company) |
+| `draft.copied` | member | task | `{ needs_you_id }` |
+| `draft.gmail_drafted` | member | task | `{ needs_you_id, recipients }` (a count, not the addresses) |
+| `draft.drive_saved` | member | task | `{ needs_you_id, file_id }` |
+
+## G.5 The module
+- `config/frameworks/founder.json`: `google` seventh (last), kind `unlock`, title "Gmail and Drive", hint "Unlocks after you copy or save three drafts.", `when: { event: ['draft.copied', 'draft.exported'], count: 3 }`, say "You've copied or saved {count} drafts. Want them to go straight into your Gmail drafts or Drive?", cta "Connect Google". Accept effect: none (`effects.js`); the client then starts the sign-in.
+- `moduleAvailable(company, module)` (`server/guide/offers.js`): `google` only when set up and not High Signal. An unavailable module is never offered, never unlocked on request, never `next_locked`, and left out of Chief's framework hints.
+- Early on request: `google` is in `UNLOCK_MODULES`, both `UNLOCKABLE` lists and the chat prompt. Asking without the setup (or in High Signal) unlocks nothing and the reply gets a fixed sentence naming `docs/google-setup.md` (or saying High Signal never connects).
+- `FRESH_MODULES` has `['google', 'locked']`.
+
+## G.6 Client
+- Draft page (general drafts only, not applicant pages): with `State.google.connected`, Save to Drive, then "To (optional)" and Put in Gmail drafts, with the result line and a link (Open Gmail drafts, Open the doc). With `needs_reconnect`, a plain line and Reconnect Google. Copy calls `/copied` after it worked.
+- Header company line: "Google: <email>" when connected, Reconnect Google when Google asked again, Connect Google once unlocked and never connected.
+- Manage companies, current company's row (once unlocked or connected before): the account, Connect / Reconnect Google, Disconnect with an in-page confirm.
+- Offer card: Connect Google answers the offer and goes straight to Google's sign-in.
+- Back from Google, `/?google=<reason>` shows one plain note and is taken out of the address bar.
+- `client/dev/mock-server.js`: `MOCK_GOOGLE=off|offer|on|connected|reconnect` (or `google=` on `/__mock/go`), a fake Google consent page, every route above.

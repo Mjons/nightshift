@@ -2,7 +2,7 @@
 // neither is true after a restart, so both are put back before the queue resumes.
 // Every company is put right; only active (not archived) companies resume work (M.3).
 import { query, tx } from '../db/pool.js';
-import { agentConfig } from '../config.js';
+import { agentConfig, config } from '../config.js';
 import { getAgents } from './company.js';
 import { checkSpend } from './spend.js';
 import { kickQueue } from './queue.js';
@@ -14,14 +14,20 @@ async function recoverCompany(company) {
       `update task set state = 'queued', started_at = null where company_id = $1 and state = 'running'`, [company.id]);
     await client.query(`update agent set status = 'idle' where company_id = $1 and status <> 'paused'`, [company.id]);
 
-    // Config is the source of truth for models and caps; the DB copy is for display and joins.
-    const { rows: agents } = await client.query('select id, playbook from agent where company_id = $1', [company.id]);
+    // Config is the source of truth for caps. The model is the owner's choice since Phase 1.6
+    // (agent settings), so a restart keeps it; config only fills a model that is missing or is not
+    // on models.allowed any more.
+    const allowed = new Set((Array.isArray(config.models?.allowed) ? config.models.allowed : [])
+      .map((m) => m && m.id).filter((id) => typeof id === 'string'));
+    const { rows: agents } = await client.query('select id, playbook, model from agent where company_id = $1', [company.id]);
     for (const a of agents) {
       const c = agentConfig(a.playbook);
-      if (c.model || c.daily_cap_usd !== undefined) {
+      const keepModel = typeof a.model === 'string' && allowed.has(a.model);
+      const model = keepModel ? null : (c.model ?? null);
+      if (model || c.daily_cap_usd !== undefined) {
         await client.query(
           `update agent set model = coalesce($2, model), daily_cap_usd = coalesce($3, daily_cap_usd) where id = $1`,
-          [a.id, c.model ?? null, c.daily_cap_usd ?? null]);
+          [a.id, model, c.daily_cap_usd ?? null]);
       }
     }
     await client.query(`update company set spend_caps = $2 where id = $1`, [company.id, spendCapsJson()]);

@@ -9,6 +9,7 @@ import { readRouter } from './routes/read.js';
 import { chiefRouter } from './routes/chief.js';
 import { briefsRouter } from './routes/briefs.js';
 import { inboxRouter } from './routes/inbox.js';
+import { draftsRouter } from './routes/drafts.js';
 import { guideRouter } from './routes/guide.js';
 import { devRouter } from './routes/dev.js';
 import { loadMapRouter } from './routes/loadmap.js';
@@ -16,6 +17,8 @@ import { keyringRouter } from './routes/keyring.js';
 import { companyRouter } from './routes/company.js';
 import { companiesRouter } from './routes/companies.js';
 import { claudeRouter } from './routes/claude.js';
+import { agentsRouter } from './routes/agents.js';
+import { googleRouter, googleCallbackRouter } from './routes/google.js';
 import { HttpError, notFound } from './routes/http.js';
 import { streamHandler } from './sse.js';
 
@@ -48,12 +51,16 @@ export function createApp() {
   });
   api.use(authRouter());
   api.use(readRouter());
+  // Google's redirect back after sign-in: no session cookie arrives with it (SameSite=Strict), so it
+  // is found by its single-use state instead (routes/google.js).
+  api.use(googleCallbackRouter());
   // Everything below needs a session.
   api.use(requireSession);
   api.get('/stream', streamHandler);
   api.use(chiefRouter());
   api.use(briefsRouter());
   api.use(inboxRouter());
+  api.use(draftsRouter());
   api.use(guideRouter());
   api.use(devRouter());
   api.use(loadMapRouter());
@@ -61,6 +68,8 @@ export function createApp() {
   api.use(companyRouter());
   api.use(companiesRouter());
   api.use(claudeRouter());
+  api.use(agentsRouter());
+  api.use(googleRouter());
   api.use((req, res, next) => next(notFound('No such endpoint.')));
   app.use('/api', api);
 

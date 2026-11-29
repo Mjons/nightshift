@@ -10,6 +10,7 @@ import { phase1State } from './phase1-state.js';
 import { companyShape } from './company-setup.js';
 import { claudeState } from './claude.js';
 import { accountState } from './companies.js';
+import { googleState } from './google.js';
 
 /**
  * -> { stage, activeBrief } for a company and the request's session (or null).
@@ -121,6 +122,8 @@ export async function buildState(rawSession) {
     // M.6: the owner login and the other companies, so the avatar can show a dot.
     account: acct.account,
     companies: acct.companies,
+    // Phase 1.7: null unless Google is set up on this computer and this is not the High Signal sample.
+    google: await googleState(company),
   };
   // Phase 1 slices (day, offer, Load Map, agents, Keyring, score, boss) and every module's status.
   return { ...base, ...(await phase1State(company, session, base)) };

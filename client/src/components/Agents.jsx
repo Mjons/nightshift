@@ -13,7 +13,7 @@ export function RungPips({ rung }) {
   );
 }
 
-function AgentRow({ agent }) {
+function AgentRow({ agent, open, onOpen }) {
   const running = agent.status === 'running';
   const rungs = agent.rungs || [];
   // The line under the name says what the agent does; rung labels repeat the type only when there are several.
@@ -21,12 +21,28 @@ function AgentRow({ agent }) {
   const typeLabel = agent.type?.label || (!generalist && rungs.length === 1 ? rungs[0].type_label : null);
   const showTypeOnRung = rungs.length > 1;
   return (
-    <li className={`agent-row ${running ? 'is-running' : ''}`}>
+    // The whole row opens the agent's settings with a click; its name is the button for the keyboard.
+    <li className={`agent-row ${running ? 'is-running' : ''} ${onOpen ? 'is-openable' : ''} ${open ? 'is-open' : ''}`} onClick={onOpen}>
       <span className="agent-sq" aria-hidden="true">
         {running && <span className="agent-ping" />}
       </span>
       <div className="agent-main">
-        <div className="agent-name">{agent.name}</div>
+        {onOpen ? (
+          <button
+            type="button"
+            className="agent-name agent-open"
+            aria-expanded={Boolean(open)}
+            aria-label={`${agent.name}: settings`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpen();
+            }}
+          >
+            {agent.name}
+          </button>
+        ) : (
+          <div className="agent-name">{agent.name}</div>
+        )}
         <div className="agent-sub">
           {running ? (
             <span className="agent-busy mono">Working</span>
@@ -58,7 +74,7 @@ function AgentRow({ agent }) {
   );
 }
 
-export default function Agents({ agents, chiefName }) {
+export default function Agents({ agents, chiefName, openId, onOpen }) {
   if (!agents.length) return null;
   return (
     <section className="agents" aria-label="Agents">
@@ -67,7 +83,7 @@ export default function Agents({ agents, chiefName }) {
         <div className="agents-head mono">Working for {chiefName || 'Chief'}</div>
         <ul className="agent-list">
           {agents.map((a) => (
-            <AgentRow key={a.id} agent={a} />
+            <AgentRow key={a.id} agent={a} open={openId === a.id} onOpen={onOpen ? () => onOpen(a.id) : undefined} />
           ))}
         </ul>
       </div>

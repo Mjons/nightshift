@@ -6,6 +6,7 @@ process.env.NIGHTSHIFT_TEST_ENV_PROBE = '1';
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import os from 'node:os';
 import path from 'node:path';
 import { ROOT } from '../server/env.js';
 import { runJob, childEnv, normalizeResult } from '../server/agents/runner.js';
@@ -256,6 +257,17 @@ test('Chief SDK options: no tools, no MCP servers, same hook', () => {
   const o = buildSdkOptions(sneaky, fakeDeps(sneaky));
   assert.deepEqual(o.tools, []);
   assert.ok(!('mcpServers' in o));
+  // Chief's chat with web search on: WebSearch only, still no MCP servers, neutral cwd.
+  const web = { ...jobs.chief_chat(), input: { ...jobs.chief_chat().input, web_search: true, max_web_searches: 3 } };
+  const ow = buildSdkOptions(web, fakeDeps(web));
+  assert.deepEqual(ow.tools, ['WebSearch']);
+  assert.ok(ow.allowedTools.includes('WebSearch'));
+  assert.ok(ow.disallowedTools.includes('WebFetch'));
+  assert.ok(!('mcpServers' in ow));
+  assert.equal(ow.cwd, os.tmpdir());
+  // The same flags on a brief run give nothing.
+  const wb = { ...jobs.chief_brief(), input: { ...jobs.chief_brief().input, web_search: true, max_web_searches: 3 } };
+  assert.deepEqual(buildSdkOptions(wb, fakeDeps(wb)).tools, []);
   // Missing budget falls back to a cap, never unlimited.
   const nob = { ...jobs.chief_chat(), max_budget_usd: undefined };
   assert.ok(buildSdkOptions(nob, fakeDeps(nob)).maxBudgetUsd > 0);

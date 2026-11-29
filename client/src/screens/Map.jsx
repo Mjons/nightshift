@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { Node, AgentSquare } from '../components/Node.jsx';
 import ChatBox from '../components/ChatBox.jsx';
 import LockedCard from '../components/LockedCard.jsx';
@@ -22,6 +23,8 @@ export default function MapView({
   agents = [],
   phase0Locked,
   onOfferDone,
+  openAgentId,
+  onOpenAgent,
 }) {
   const { stage, chief, me, tasks } = state;
   const chiefName = chief?.name || '';
@@ -42,6 +45,62 @@ export default function MapView({
   const dots = stage === 'working' || (tasks?.running || 0) > 0 ? Math.min(Math.max(inFlight, 1), 3) : 0;
   const allDone = total > 0 && inFlight === 0 && (tasks?.blocked || 0) === 0;
 
+  // Chief's bubble must never run past the bottom of the You and Chief band, where the agents
+  // and offers start. The band grows to fit the reply (pushing what is below down) up to about
+  // 40% of the window; past that the reply scrolls inside the bubble, with a fade that says
+  // there is more.
+  const fieldRef = useRef(null);
+  const sayRef = useRef(null);
+  const bubbleRef = useRef(null);
+  const [bubbleMore, setBubbleMore] = useState(false);
+  const checkMore = useCallback(() => {
+    const b = bubbleRef.current;
+    setBubbleMore(Boolean(b) && b.scrollHeight - b.scrollTop - b.clientHeight > 2);
+  }, []);
+  useLayoutEffect(() => {
+    const field = fieldRef.current;
+    const say = sayRef.current;
+    if (!field || !say) return undefined;
+    const fit = () => {
+      const toggle = say.querySelector('.history-toggle');
+      const below = toggle ? toggle.offsetHeight + 8 : 0;
+      const gap = 16;
+      // The height every bubble in the stack wants, uncapped: the reply's full text plus the
+      // bubble's padding and border, and the quiet earlier line while Chief is thinking.
+      let want = 0;
+      say.querySelectorAll('.bubble').forEach((b) => {
+        const inner = b.querySelector('.bubble-scroll');
+        const cs = getComputedStyle(b);
+        const pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);
+        want += (inner ? inner.scrollHeight + pad : b.scrollHeight) + 8;
+      });
+      const thinking = say.querySelector('.thinking');
+      if (thinking) want += thinking.offsetHeight + 8;
+      const cap = Math.max(160, Math.round(window.innerHeight * 0.4));
+      // Grow the band so the bubble fits up to the cap. min-height beats the compact band's
+      // fixed height, and the map scrolls if the window is short.
+      field.style.minHeight = `${Math.ceil(say.offsetTop + Math.min(want, cap) + below + gap)}px`;
+      const room = field.clientHeight - say.offsetTop - below - gap;
+      say.style.setProperty('--say-max', `${Math.max(Math.floor(room), 64)}px`);
+      checkMore();
+    };
+    fit();
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(fit) : null;
+    ro?.observe(field);
+    ro?.observe(say);
+    window.addEventListener('resize', fit);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', fit);
+      field.style.minHeight = '';
+    };
+  }, [checkMore, compact, chiefLine, historyCount, pending, drafting]);
+  // A new reply starts at its top.
+  useLayoutEffect(() => {
+    if (bubbleRef.current) bubbleRef.current.scrollTop = 0;
+    checkMore();
+  }, [chiefLine, checkMore]);
+
   return (
     <div className={`map stage-${stage} ${compact ? 'is-compact' : ''}`}>
       <div className="map-sky" aria-hidden="true" />
@@ -53,7 +112,7 @@ export default function MapView({
       )}
 
       <div className="map-scroll">
-      <div className="map-field">
+      <div className="map-field" ref={fieldRef}>
         <div className={`link ${named ? 'is-lit' : 'is-dim'}`} key={named ? 'lit' : 'dim'} aria-hidden="true" />
 
         {dots > 0 && (
@@ -84,16 +143,35 @@ export default function MapView({
           </button>
         )}
         <div className="slot slot-chief">
-          <Node ref={chiefRef} kind="chief" label="Chief" name={chiefName} dim={!named} status={drafting ? 'drafting' : chief?.status} />
+          <Node
+            ref={chiefRef}
+            kind="chief"
+            label="Chief"
+            name={chiefName}
+            dim={!named}
+            status={drafting ? 'drafting' : chief?.status}
+            // Chief's settings open from Chief itself, once it has a name.
+            onOpen={named && onOpenAgent && chief?.id ? () => onOpenAgent(chief.id) : undefined}
+            open={Boolean(chief?.id) && openAgentId === chief.id}
+          />
         </div>
-        <div className="chief-say">
+        <div className="chief-say" ref={sayRef}>
           <div className="chief-line" aria-live="polite">
             {drafting ? (
               <span className="thinking mono">drafting the brief<span className="ellipsis" aria-hidden="true" /></span>
             ) : pending ? (
               <span className="thinking mono">thinking<span className="ellipsis" aria-hidden="true" /></span>
             ) : chiefLine ? (
-              <p className="bubble">{chiefLine}</p>
+              <p className="bubble">
+                <span
+                  className={`bubble-scroll ${bubbleMore ? 'has-more' : ''}`}
+                  ref={bubbleRef}
+                  tabIndex={bubbleMore ? 0 : undefined}
+                  onScroll={checkMore}
+                >
+                  {chiefLine}
+                </span>
+              </p>
             ) : null}
           </div>
           {(drafting || pending) && chiefLine && <p className="bubble is-quiet">{chiefLine}</p>}
@@ -108,7 +186,7 @@ export default function MapView({
       {(offer || agents.length > 0) && (
         <div className="map-lower">
           {offer && <OfferCard key={offer.id} offer={offer} chiefName={chiefName} chiefRef={chiefRef} onDone={onOfferDone} />}
-          <Agents agents={agents} chiefName={chiefName} />
+          <Agents agents={agents} chiefName={chiefName} openId={openAgentId} onOpen={onOpenAgent} />
         </div>
       )}
       </div>

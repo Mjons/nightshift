@@ -13,6 +13,7 @@ import { getCompanyById } from './company.js';
 import { approveWaiting, declineWaiting, actionsForItem } from './actions.js';
 import { addLesson, bumpStreak, demote, editSummary } from './trust.js';
 import { resetRecheckThrottle } from './runs.js';
+import { addRule, RULE_MAX } from './rules.js';
 
 export const ACTIONS = {
   draft_review: ['approve', 'approve_edited', 'send_back'],
@@ -75,7 +76,7 @@ function validateEdit(typeKey, task, edited) {
  * waiting actions are approved and run. Edit or send back: a miss, so the agent drops a rung, the
  * correction becomes a lesson, and the waiting actions are declined. Returns nothing to run after.
  */
-async function resolveDraft(client, { companyId, memberId, item, action, edited_result, note }) {
+async function resolveDraft(client, { companyId, memberId, item, action, edited_result, note, always = false }) {
   const { rows: [task] } = await client.query(
     'select * from task where id = $1 and company_id = $2 for update', [item.task_id, companyId]);
   if (!task) throw notFound('The task for this item is gone.');
@@ -118,6 +119,16 @@ async function resolveDraft(client, { companyId, memberId, item, action, edited_
     await demote(client, { ...ids, reason: resultState });
     await addLesson(client, task.owner_agent_id,
       action === 'send_back' ? reviewNote : editSummary(task.result, result, type.label));
+    // "Always do this": the note also becomes a standing rule for this agent and this kind of
+    // work, in the same transaction, so a rule that cannot be kept (too long, too many) stops the
+    // whole send-back and the owner can shorten it or switch it off.
+    if (action === 'send_back' && always) {
+      await addRule(client, {
+        companyId, agentId: task.owner_agent_id, taskTypeId: task.task_type_id, text: reviewNote,
+        source: 'send_back', sourceTaskId: task.id, memberId,
+        tooLong: `A standing rule can be at most ${RULE_MAX} characters. Shorten the note, or turn off Always do this.`,
+      });
+    }
   }
   return null;
 }
@@ -188,7 +199,7 @@ async function resolveAgentError(client, { companyId, item, action }) {
  * Resolves one item. Work that should only start after commit (queue, brief redraft) is
  * returned from the per-kind handler and run once the transaction is done.
  */
-export async function resolveItem({ companyId, memberId, itemId, action, edited_result, note }) {
+export async function resolveItem({ companyId, memberId, itemId, action, edited_result, note, always = false }) {
   const after = await tx(async (client) => {
     const { rows: [item] } = await client.query(
       'select * from needs_you where id = $1 and company_id = $2 for update', [itemId, companyId]);
@@ -199,7 +210,10 @@ export async function resolveItem({ companyId, memberId, itemId, action, edited_
       throw badRequest(`action must be one of: ${allowed.join(', ') || 'none for this item'}.`);
     }
 
-    const args = { companyId, memberId, item, action, edited_result, note };
+    if (always === true && !(item.kind === 'draft_review' && action === 'send_back')) {
+      throw badRequest('Always do this goes with Send back.');
+    }
+    const args = { companyId, memberId, item, action, edited_result, note, always: always === true };
     let then = null;
     if (item.kind === 'draft_review') then = await resolveDraft(client, args);
     else if (item.kind === 'spend_cap') then = await resolveSpendCap(client, args);

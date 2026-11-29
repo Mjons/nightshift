@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { Moon } from './Node.jsx';
 import { emergeFrom, flyInto } from '../motion.js';
+import { startGoogleSignIn } from '../google.js';
 
 // What saying yes means, in one plain line. The offer text itself comes from the server.
 const RUNG_MEANS = {
@@ -21,8 +22,12 @@ function explain(offer) {
       return 'A specialist takes every task of this type from now on and learns from your edits.';
     case 'keyring':
       return 'The grant covers this one action, ends on its own, and you can revoke it any time.';
+    case 'drafts':
+      return 'One list of every draft, newest first, with search. Copy and Save to folder stay on every draft page.';
     case 'scoreboard':
       return 'The test: close the laptop for an afternoon while the agents keep working.';
+    case 'google':
+      return 'You sign in at Google next. After that, a draft goes to your Gmail drafts or a Drive folder only when you press the button. Nothing is ever sent: you press Send in Gmail yourself. Applicant pages never go to Google.';
     default:
       return '';
   }
@@ -45,6 +50,8 @@ export default function OfferCard({ offer, chiefName, chiefRef, onDone }) {
   const [values, setValues] = useState(defaults);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Gmail and Drive: the offer is answered, but Google's sign-in could not start. Only retry that.
+  const [connectOnly, setConnectOnly] = useState(false);
   const cardRef = useRef(null);
 
   useEffect(() => {
@@ -94,10 +101,28 @@ export default function OfferCard({ offer, chiefName, chiefRef, onDone }) {
     }
     try {
       await api.answerOffer(offer.id, payloadAnswer, tweak);
-      await flyInto(cardRef.current, chiefRef?.current, 320);
-      onDone?.();
     } catch (err) {
       setError(err.message);
+      setBusy(false);
+      return;
+    }
+    // Accepting Gmail and Drive opens Google's sign-in straight away (the page leaves for Google).
+    if (offer.module === 'google' && payloadAnswer !== 'snoozed') {
+      await connectGoogle();
+      return;
+    }
+    await flyInto(cardRef.current, chiefRef?.current, 320);
+    onDone?.();
+  }
+
+  async function connectGoogle() {
+    setBusy(true);
+    setError('');
+    try {
+      await startGoogleSignIn();
+    } catch (err) {
+      setConnectOnly(true);
+      setError(`${err.message} You can also press Connect Google in the header.`);
       setBusy(false);
     }
   }
@@ -151,6 +176,16 @@ export default function OfferCard({ offer, chiefName, chiefRef, onDone }) {
 
       {error && <p className="form-error" role="alert">{error}</p>}
 
+      {connectOnly ? (
+        <div className="card-actions offer-actions">
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={connectGoogle}>
+            Connect Google
+          </button>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onDone?.()}>
+            Later
+          </button>
+        </div>
+      ) : (
       <div className="card-actions offer-actions">
         <button type="button" className="btn btn-primary" disabled={busy || !ready} onClick={() => answer('accepted')}>
           {offer.cta || 'Accept'}
@@ -160,6 +195,7 @@ export default function OfferCard({ offer, chiefName, chiefRef, onDone }) {
         </button>
         <span className="card-aside mono offer-snooze">Snooze {SNOOZE_DAYS} days</span>
       </div>
+      )}
     </section>
   );
 }

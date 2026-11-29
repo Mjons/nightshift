@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { api } from '../api.js';
+import { googleHref, startGoogleSignIn } from '../google.js';
 import { AgentSquare } from './Node.jsx';
 import { kindLabel, RESOLUTION_LABEL, timeLabel } from './Inbox.jsx';
 
@@ -54,11 +56,13 @@ export function isGeneralDraft(result) {
 }
 
 // Detail view for one Needs You item. Draft pages get the full page; spend caps and errors get a short card.
-export default function ItemDetail({ item, task, onBack, onResolve }) {
+// `google` is State's google (null unless Google is set up here and this is not the High Signal
+// sample). Only general drafts get the Google buttons: applicant pages never go to Google.
+export default function ItemDetail({ item, task, onBack, onResolve, google = null }) {
   if (!item) return null;
   if (item.kind === 'draft_review') {
     const result = task?.result || item.body?.result || item.body?.page;
-    if (isGeneralDraft(result)) return <GeneralDraftPage item={item} task={task} result={result} onBack={onBack} onResolve={onResolve} />;
+    if (isGeneralDraft(result)) return <GeneralDraftPage item={item} task={task} result={result} onBack={onBack} onResolve={onResolve} google={google} />;
     return <DraftPage item={item} task={task} onBack={onBack} onResolve={onResolve} />;
   }
   return <SmallItem item={item} task={task} onBack={onBack} onResolve={onResolve} />;
@@ -128,6 +132,30 @@ function approveCopy(actions, subject) {
     label: actions.length === 1 ? 'Approve and run 1 action' : `Approve and run ${actions.length} actions`,
     fine: 'Approving runs the actions listed above. Nothing else is sent to anyone.',
   };
+}
+
+// "Always do this" under a send-back note (Phase 1.6): off by default. When on, the note also
+// becomes a standing rule for this agent on this kind of work. It is still kept as a lesson.
+const RULE_MAX = 300;
+function AlwaysSwitch({ on, onChange, note }) {
+  const hint = useId();
+  const long = on && note.trim().length > RULE_MAX;
+  return (
+    <div className="always-row">
+      <label className="switch-row">
+        <input type="checkbox" className="switch-input" role="switch" checked={on}
+          onChange={(e) => onChange(e.target.checked)} aria-describedby={hint} />
+        <span className="switch" aria-hidden="true" />
+        <span className="field-label mono switch-label">Always do this</span>
+        <span className={`switch-state mono ${on ? 'is-on' : ''}`}>{on ? 'On' : 'Off'}</span>
+      </label>
+      <span id={hint} className={`field-hint ${long ? 'is-warn' : ''}`}>
+        {long
+          ? `A standing rule can be at most ${RULE_MAX} characters. This note has ${note.trim().length}.`
+          : "Also keep this note as a standing rule for this agent on this kind of work. It reaches every later run. You can remove it in the agent's settings."}
+      </span>
+    </div>
+  );
 }
 
 function BackBar({ onBack, item }) {
@@ -201,6 +229,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
   const [mode, setMode] = useState('view'); // view | edit | send_back
   const [draft, setDraft] = useState(null);
   const [note, setNote] = useState('');
+  const [always, setAlways] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const open = item.state === 'open';
@@ -258,7 +287,11 @@ function DraftPage({ item, task, onBack, onResolve }) {
       setError('Add a short note so the agent knows what to fix.');
       return;
     }
-    act({ action: 'send_back', note: note.trim() });
+    if (always && note.trim().length > RULE_MAX) {
+      setError(`A standing rule can be at most ${RULE_MAX} characters. Shorten the note, or turn off Always do this.`);
+      return;
+    }
+    act(always ? { action: 'send_back', note: note.trim(), always: true } : { action: 'send_back', note: note.trim() });
   }
 
   const set = (k, v) => setDraft((d) => ({ ...d, [k]: v }));
@@ -284,6 +317,8 @@ function DraftPage({ item, task, onBack, onResolve }) {
           {task?.simulated ? ' (simulated)' : ''}
         </span>
       </div>
+
+      {!editing && <DraftTools key={item.id} itemId={item.id} />}
 
       {editing ? (
         <>
@@ -380,6 +415,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
         <div className="send-back">
           <label className="field-label mono" htmlFor="sb-note">What should change?</label>
           <Grow id="sb-note" value={note} onChange={setNote} placeholder="A short note on what was off" maxLength={1000} autoFocus />
+          <AlwaysSwitch on={always} onChange={setAlways} note={note} />
         </div>
       )}
 
@@ -410,7 +446,7 @@ function DraftPage({ item, task, onBack, onResolve }) {
           </div>
           <p className="fine-print">
             {mode === 'send_back'
-              ? `Your note is logged with the draft and kept as a lesson.${actions.length ? ' The attached action is declined.' : ''} Nothing is sent to anyone.`
+              ? `Your note is logged with the draft and kept as a lesson${always ? ' and a standing rule' : ''}.${actions.length ? ' The attached action is declined.' : ''} Nothing is sent to anyone.`
               : mode === 'edit' && actions.length
                 ? 'An edited page is approved without its action. This approves the draft, not the applicant. Nothing is sent to anyone.'
                 : withActions
@@ -437,11 +473,12 @@ function normalizeGeneral(r) {
 const DRAFT_MAX = 6000;
 
 // GeneralDraft: title, summary, the draft as plain text, assumptions, questions, sources.
-function GeneralDraftPage({ item, task, result, onBack, onResolve }) {
+function GeneralDraftPage({ item, task, result, onBack, onResolve, google }) {
   const page = normalizeGeneral(result);
   const [mode, setMode] = useState('view'); // view | edit | send_back
   const [draft, setDraft] = useState(null);
   const [note, setNote] = useState('');
+  const [always, setAlways] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const open = item.state === 'open';
@@ -497,7 +534,11 @@ function GeneralDraftPage({ item, task, result, onBack, onResolve }) {
       setError('Add a short note so the agent knows what to fix.');
       return;
     }
-    act({ action: 'send_back', note: note.trim() });
+    if (always && note.trim().length > RULE_MAX) {
+      setError(`A standing rule can be at most ${RULE_MAX} characters. Shorten the note, or turn off Always do this.`);
+      return;
+    }
+    act(always ? { action: 'send_back', note: note.trim(), always: true } : { action: 'send_back', note: note.trim() });
   }
 
   const set = (k, v) => setDraft((d) => ({ ...d, [k]: v }));
@@ -514,6 +555,8 @@ function GeneralDraftPage({ item, task, result, onBack, onResolve }) {
           {task?.simulated ? ' (simulated)' : ''}
         </span>
       </div>
+
+      {!editing && <DraftTools key={item.id} itemId={item.id} google={google} />}
 
       {editing ? (
         <>
@@ -556,6 +599,7 @@ function GeneralDraftPage({ item, task, result, onBack, onResolve }) {
         <div className="send-back">
           <label className="field-label mono" htmlFor="gd-sb-note">What should change?</label>
           <Grow id="gd-sb-note" value={note} onChange={setNote} placeholder="A short note on what was off" maxLength={1000} autoFocus />
+          <AlwaysSwitch on={always} onChange={setAlways} note={note} />
         </div>
       )}
 
@@ -586,7 +630,7 @@ function GeneralDraftPage({ item, task, result, onBack, onResolve }) {
           </div>
           <p className="fine-print">
             {mode === 'send_back'
-              ? 'Your note is logged with the draft and kept as a lesson. Nothing is sent to anyone.'
+              ? `Your note is logged with the draft and kept as a lesson${always ? ' and a standing rule' : ''}. Nothing is sent to anyone.`
               : withActions && mode === 'view'
                 ? withActions.fine
                 : 'Approving keeps the draft for you to use. Nothing is sent to anyone.'}
@@ -616,5 +660,278 @@ function ListSection({ title, editing, value, onChange, empty, small }) {
         <p className="muted">{empty}</p>
       )}
     </section>
+  );
+}
+
+// The old copy command, run inside the click. Synchronous, so it keeps the click's permission.
+function copyCommand(text) {
+  const el = document.createElement('textarea');
+  el.value = text;
+  el.setAttribute('readonly', '');
+  el.style.position = 'fixed';
+  el.style.top = '-1000px';
+  el.style.opacity = '0';
+  document.body.appendChild(el);
+  el.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  el.remove();
+  return ok;
+}
+
+// Puts text on the clipboard: the copy command first (it answers at once), then the clipboard API,
+// which some browsers leave waiting on a permission prompt, so it gets two seconds. -> true when it worked.
+async function writeClipboard(text) {
+  if (copyCommand(text)) return true;
+  try {
+    return await Promise.race([
+      navigator.clipboard.writeText(text).then(() => true),
+      new Promise((resolve) => setTimeout(() => resolve(false), 2000)),
+    ]);
+  } catch {
+    return false;
+  }
+}
+
+// Copy and Save to folder, on every draft page (open or done, page or general draft). Both use the
+// server's one renderer, so the clipboard and the file carry the same text. With Google connected,
+// a general draft also gets Put in Gmail drafts and Save to Drive.
+function DraftTools({ itemId, google = null }) {
+  const [text, setText] = useState(null);
+  const [copied, setCopied] = useState(false); // false | 'yes' | 'no'
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(null);
+  const [error, setError] = useState('');
+  const alive = useRef(true);
+
+  useEffect(() => {
+    alive.current = true;
+    // Fetched ahead, so the copy runs inside the click and the browser allows it.
+    api
+      .draftText(itemId)
+      .then((d) => alive.current && setText(d.text))
+      .catch(() => {});
+    return () => {
+      alive.current = false;
+    };
+  }, [itemId]);
+
+  async function copy() {
+    setError('');
+    let t = text;
+    if (t == null) {
+      try {
+        t = (await api.draftText(itemId)).text;
+      } catch {
+        t = null;
+      }
+    }
+    const ok = t != null && (await writeClipboard(t));
+    // Copying is the owner's action, so it goes in the log. Losing the log line never fails the copy.
+    if (ok) api.draftCopied(itemId).catch(() => {});
+    if (!alive.current) return;
+    setCopied(ok ? 'yes' : 'no');
+    setTimeout(() => alive.current && setCopied((c) => (c === 'yes' ? false : c)), 2500);
+  }
+
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const r = await api.exportDraft(itemId);
+      if (alive.current) setSaved(r);
+    } catch (err) {
+      if (alive.current) setError(err.message);
+    } finally {
+      if (alive.current) setSaving(false);
+    }
+  }
+
+  return (
+    <div className="draft-tools">
+      <div className="draft-tools-row">
+        <button type="button" className="btn btn-secondary btn-small" onClick={copy} title="Copies the draft as plain text">
+
+          {copied === 'yes' ? 'Copied' : 'Copy'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-small"
+          disabled={saving}
+          onClick={save}
+          title="Saves this draft as a .md file on this computer and shows where it went. Nothing is sent anywhere."
+        >
+          {saving ? 'Saving' : 'Save to folder'}
+        </button>
+      </div>
+      <span className="sr-only" role="status">{copied === 'yes' ? 'Copied' : saved ? 'Saved' : ''}</span>
+      {copied === 'no' && (
+        <p className="draft-tools-note is-bad" role="alert">
+          Could not copy. Your browser did not allow it. Use Save to folder, or select the text on the page and copy it.
+        </p>
+      )}
+      {error && <p className="draft-tools-note is-bad" role="alert">{error}</p>}
+      {google && <GoogleTools itemId={itemId} google={google} />}
+      {saved && (
+        <div className="draft-tools-note">
+          <p>{saved.agents_read ? 'Saved in your company folder. The file is here:' : 'Saved. The file is here:'}</p>
+          <p className="draft-tools-path">{saved.path}</p>
+          <p className="draft-tools-fine">
+            {saved.agents_read
+              ? 'Agents can read your company folder, so later runs can read this draft. Nothing was sent anywhere.'
+              : "Saved in Nightshift's own exports folder. Agents never read it. Nothing was sent anywhere."}
+            {saved.reason === 'workspace'
+              ? " Your company folder is inside Nightshift's shared workspace, where other companies' agents read, so the draft went here instead."
+              : ''}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Plain addresses, commas between, at most 10. The server checks again and has the last word.
+const TO_MAX = 10;
+const ADDRESS = /^[^\s@,<>"]+@[^\s@,<>"]+\.[^\s@,<>"]+$/;
+function toProblem(raw) {
+  const parts = raw.split(',').map((x) => x.trim()).filter(Boolean);
+  if (parts.length > TO_MAX) return `At most ${TO_MAX} addresses.`;
+  const bad = parts.find((x) => !ADDRESS.test(x));
+  return bad ? `"${bad.slice(0, 60)}" is not a plain email address.` : '';
+}
+
+// Put in Gmail drafts and Save to Drive. Only shown with Google connected; a reconnect line instead
+// when Google asked to sign in again. Nothing here ever sends anything.
+function GoogleTools({ itemId, google }) {
+  const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(''); // 'gmail' | 'drive' | 'reconnect' | ''
+  const [gmail, setGmail] = useState(null);
+  const [drive, setDrive] = useState(null);
+  const [error, setError] = useState('');
+  const alive = useRef(true);
+  const toId = useId();
+  const hintId = useId();
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  async function reconnect() {
+    if (busy) return;
+    setBusy('reconnect');
+    setError('');
+    try {
+      await startGoogleSignIn();
+    } catch (err) {
+      if (alive.current) {
+        setError(err.message);
+        setBusy('');
+      }
+    }
+  }
+
+  if (google.status === 'needs_reconnect') {
+    return (
+      <div className="draft-tools-google">
+        <p className="draft-tools-note">Google asks you to sign in again before drafts can go to Gmail or Drive.</p>
+        <div className="draft-tools-row">
+          <button type="button" className="btn btn-secondary btn-small" disabled={Boolean(busy)} onClick={reconnect}>
+            {busy === 'reconnect' ? 'Opening Google' : 'Reconnect Google'}
+          </button>
+        </div>
+        {error && <p className="draft-tools-note is-bad" role="alert">{error}</p>}
+      </div>
+    );
+  }
+  if (!google.connected) return null;
+
+  const problem = toProblem(to);
+
+  async function toGmail() {
+    if (busy || problem) return;
+    setBusy('gmail');
+    setError('');
+    setGmail(null);
+    try {
+      const r = await api.gmailDraft(itemId, to.trim());
+      if (alive.current) setGmail(r);
+    } catch (err) {
+      if (alive.current) setError(err.message);
+    } finally {
+      if (alive.current) setBusy('');
+    }
+  }
+
+  async function toDrive() {
+    if (busy) return;
+    setBusy('drive');
+    setError('');
+    setDrive(null);
+    try {
+      const r = await api.driveSave(itemId);
+      if (alive.current) setDrive(r);
+    } catch (err) {
+      if (alive.current) setError(err.message);
+    } finally {
+      if (alive.current) setBusy('');
+    }
+  }
+
+  const gmailHref = googleHref(gmail?.gmail_url);
+  const docHref = googleHref(drive?.web_view_link);
+
+  return (
+    <div className="draft-tools-google">
+      <div className="draft-tools-row">
+        <button type="button" className="btn btn-secondary btn-small" disabled={Boolean(busy)} onClick={toDrive}
+          title="Saves this draft as a Google Doc in the Drive folder Nightshift drafts">
+          {busy === 'drive' ? 'Saving to Drive' : 'Save to Drive'}
+        </button>
+      </div>
+      <label className="field-label mono" htmlFor={toId}>To (optional)</label>
+      <div className="draft-tools-row">
+        <input
+          id={toId}
+          className={`input draft-to ${problem ? 'is-bad' : ''}`}
+          type="text"
+          inputMode="email"
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={2000}
+          value={to}
+          placeholder="name@example.com, another@example.com"
+          onChange={(e) => setTo(e.target.value)}
+          aria-invalid={problem ? 'true' : undefined}
+          aria-describedby={hintId}
+        />
+        <button type="button" className="btn btn-secondary btn-small" disabled={Boolean(busy) || Boolean(problem)} onClick={toGmail}>
+          {busy === 'gmail' ? 'Putting in Gmail' : 'Put in Gmail drafts'}
+        </button>
+      </div>
+      <span id={hintId} className={`field-hint ${problem ? 'is-warn' : ''}`}>
+        {problem || 'Nothing is sent. The draft waits in your Gmail drafts until you press Send there.'}
+      </span>
+      <span className="sr-only" role="status">{gmail ? 'In your Gmail drafts' : drive ? 'Saved to Drive' : ''}</span>
+      {error && <p className="draft-tools-note is-bad" role="alert">{error}</p>}
+      {gmail && (
+        <p className="draft-tools-note">
+          In your Gmail drafts. Nothing was sent.{' '}
+          {gmailHref && <a href={gmailHref} target="_blank" rel="noopener noreferrer">Open Gmail drafts</a>}
+        </p>
+      )}
+      {drive && (
+        <p className="draft-tools-note">
+          Saved to Drive, in the folder {drive.folder || 'Nightshift drafts'}.{' '}
+          {docHref && <a href={docHref} target="_blank" rel="noopener noreferrer">Open the doc</a>}
+        </p>
+      )}
+    </div>
   );
 }

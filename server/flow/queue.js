@@ -14,6 +14,7 @@ import { validateApplicantPage, validateGeneralDraft } from './shapes.js';
 import { track } from './background.js';
 import { RUNGS, actionLabel, performAction, recordRequestedActions } from './actions.js';
 import { takeSoloSample } from './trust.js';
+import { rulesForRun } from './rules.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -72,6 +73,8 @@ async function taskPlan(company, task, brief, agent, typeRow) {
     check_in: brief.check_in, access_needed: brief.access_needed,
   };
   const lessons = Array.isArray(agent.lessons) ? agent.lessons.filter((x) => typeof x === 'string').slice(-10) : [];
+  // The owner's standing rules for this agent: all its work, then this kind of work (Phase 1.6).
+  const rules = await rulesForRun(company.id, agent.id, typeRow.id);
   const sampleDir = companyFolder(company);
   // Web search only when the owner turned it on for the company and the work type allows it.
   const companySearch = company.web_search === true;
@@ -89,6 +92,7 @@ async function taskPlan(company, task, brief, agent, typeRow) {
         brief: briefFields,
         worker_name: agent.name || '',
         lessons,
+        rules,
         sample_dir: sampleDir,
         web_search: companySearch && ar.web_search === true,
         max_web_searches: Number(ar.max_web_searches) || 0,
@@ -116,6 +120,7 @@ async function taskPlan(company, task, brief, agent, typeRow) {
       brief: briefFields,
       worker_name: agent.name || '',
       lessons,
+      rules,
       sample_dir: sampleDir,
       web_search: companySearch && gd.web_search === true,
       max_web_searches: Number(gd.max_web_searches) || 0,

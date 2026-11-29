@@ -38,9 +38,19 @@ export function groupOf(e, by) {
   throw new Error(`Unknown grouping "${by}"`);
 }
 
+/**
+ * The event kinds a rule counts. `event` is one kind, or a list of kinds that all count toward
+ * the same total (the Drafts rule counts approvals as is and approvals with edits together).
+ */
+export function eventKinds(when) {
+  const e = when?.event;
+  if (Array.isArray(e)) return e.filter((k) => typeof k === 'string' && k);
+  return typeof e === 'string' && e ? [e] : [];
+}
+
 /** Event kinds the engine must load to judge this rule. */
 export function kindsFor(when) {
-  const kinds = [when.event];
+  const kinds = eventKinds(when);
   if (when.streak) kinds.push(...STREAK_BREAKERS);
   return kinds;
 }
@@ -50,7 +60,8 @@ const localDay = (e, timeZone) => dayKey(timeZone, e.ts instanceof Date ? e.ts :
 /**
  * Judge one `when` rule.
  *
- * @param {object} when    from the framework: { event, count?, same?, streak?, next_day?, distinct_days? }
+ * @param {object} when    from the framework: { event, count?, same?, streak?, next_day?, distinct_days? }.
+ *                         `event` is one kind or a list of kinds (any of them counts).
  * @param {object[]} events rows { id, ts, kind, actor_type, actor_id, subject_type, subject_id, details },
  *                         any order. Rows of other kinds are ignored. For `day.active` pass one row per
  *                         member event (or one per day; only distinct local days are counted).
@@ -60,11 +71,13 @@ const localDay = (e, timeZone) => dayKey(timeZone, e.ts instanceof Date ? e.ts :
  *   `threshold` is the event that made the rule hold, `latest` the newest matching event.
  */
 export function matchTrigger(when, events, { today, timeZone = 'UTC', group } = {}) {
-  if (!when?.event) return [];
+  const kinds = new Set(eventKinds(when));
+  if (!kinds.size) return [];
+  const dayActive = kinds.has('day.active');
   const by = group !== undefined ? group : (when.same || null);
   const sorted = [...events].sort((a, b) => Number(a.id) - Number(b.id));
   const breakers = new Set(when.streak ? STREAK_BREAKERS : []);
-  const matches = (e) => (when.event === 'day.active' ? e.actor_type === 'member' || e.kind === 'day.active' : e.kind === when.event);
+  const matches = (e) => kinds.has(e.kind) || (dayActive && e.actor_type === 'member');
 
   // Walk in log order, keeping per group: every match, and the run since the last breaker.
   const groups = new Map();
@@ -101,7 +114,7 @@ export function matchTrigger(when, events, { today, timeZone = 'UTC', group } = 
       threshold = g.run[when.streak - 1];
     }
     let days = 0;
-    if (when.distinct_days !== undefined || when.event === 'day.active') {
+    if (when.distinct_days !== undefined || dayActive) {
       const seen = [];
       for (const e of g.all) {
         const k = localDay(e, timeZone);

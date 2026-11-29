@@ -61,6 +61,23 @@ export const api = {
   resolve: (id, payload) => request('POST', `/api/inbox/${encodeURIComponent(id)}/resolve`, payload),
   events: (limit = 100) => request('GET', `/api/events?limit=${limit}`),
 
+  // Drafts you can use (CONTRACTS.md D.1 to D.3): Copy and Save on every draft page, then the list.
+  draftText: (id) => request('GET', `/api/inbox/${encodeURIComponent(id)}/text`),
+  exportDraft: (id) => request('POST', `/api/inbox/${encodeURIComponent(id)}/export`),
+  // Copy is a person's action, so it is logged once the text is on the clipboard (Phase 1.7).
+  draftCopied: (id) => request('POST', `/api/inbox/${encodeURIComponent(id)}/copied`),
+  // Gmail and Drive (Phase 1.7). Only the owner's button press calls these; nothing is ever sent.
+  gmailDraft: (id, to) => request('POST', `/api/inbox/${encodeURIComponent(id)}/gmail-draft`, { to: to || '' }),
+  driveSave: (id) => request('POST', `/api/inbox/${encodeURIComponent(id)}/drive`),
+  googleStatus: () => request('GET', '/api/connections/google'),
+  googleStart: () => request('POST', '/api/connections/google/start'),
+  googleDisconnect: () => request('POST', '/api/connections/google/disconnect'),
+  drafts: ({ q = '', filter = 'all', limit = 50, offset = 0 } = {}) => {
+    const p = new URLSearchParams({ filter, limit: String(limit), offset: String(offset) });
+    if (q) p.set('q', q);
+    return request('GET', `/api/drafts?${p.toString()}`);
+  },
+
   // Phase 1 (CONTRACTS.md P1.8)
   answerOffer: (id, answer, tweak) =>
     request('POST', `/api/offers/${encodeURIComponent(id)}/answer`, tweak ? { answer, tweak } : { answer }),
@@ -73,6 +90,17 @@ export const api = {
   patchLoadItem: (id, fields) => request('PATCH', `/api/loadmap/items/${encodeURIComponent(id)}`, fields),
   handOffLoadItem: (id) => request('POST', `/api/loadmap/items/${encodeURIComponent(id)}/hand-off`),
   agents: () => request('GET', '/api/agents'),
+
+  // Agent settings (Phase 1.6). Every write answers with the fresh settings view.
+  agentSettings: (id) => request('GET', `/api/agents/${encodeURIComponent(id)}`),
+  patchAgent: (id, fields) => request('PATCH', `/api/agents/${encodeURIComponent(id)}`, fields),
+  addAgentRule: (id, text, typeKey) =>
+    request('POST', `/api/agents/${encodeURIComponent(id)}/rules`, typeKey ? { text, type_key: typeKey } : { text }),
+  removeAgentRule: (id, ruleId) =>
+    request('POST', `/api/agents/${encodeURIComponent(id)}/rules/${encodeURIComponent(ruleId)}/remove`),
+  removeAgentLesson: (id, index, text) => request('POST', `/api/agents/${encodeURIComponent(id)}/lessons/remove`, { index, text }),
+  demoteAgent: (id, typeKey) =>
+    request('POST', `/api/agents/${encodeURIComponent(id)}/trust/${encodeURIComponent(typeKey)}/demote`),
   keyring: () => request('GET', '/api/keyring'),
   revokeGrant: (id) => request('POST', `/api/keyring/${encodeURIComponent(id)}/revoke`),
 

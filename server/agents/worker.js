@@ -33,6 +33,7 @@ export function simulatedFor(job, env = process.env) {
 // Never passed to Claude Code. The runner already removed all but the first from this process.
 const SDK_ENV_DROP = new Set([
   'SAMPLE_DATABASE_URL', 'DATABASE_URL', 'ADMIN_DATABASE_URL', 'SESSION_SECRET', 'KEYRING_KEY', 'SAMPLE_STATUS_URL',
+  'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET',
   // Would point Claude Code at another server, past the plan login.
   'ANTHROPIC_BASE_URL',
 ]);
@@ -164,12 +165,13 @@ export function buildSdkOptions(job, deps) {
     return out;
   }
 
-  // Rung 'none': no built-in tools, no MCP servers. The cwd is a neutral folder so nothing in
-  // the project can end up in Chief's context.
+  // Rung 'none': no MCP servers, and no built-in tools except WebSearch for Chief's chat when
+  // web search is on (toolsFor decides). The cwd is a neutral folder so nothing in the project
+  // can end up in Chief's context.
   return {
     ...opts,
     cwd: os.tmpdir(),
-    tools: [],
+    tools: [...t.builtins],
     allowedTools: [...t.allowed],
     disallowedTools: [...SHADOW_DISALLOWED_TOOLS],
   };

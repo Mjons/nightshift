@@ -6,7 +6,7 @@ import { logEvent } from '../events/log.js';
 import { computeStage } from '../flow/state.js';
 import { postMessage } from '../flow/company.js';
 import { answerQuestion } from '../flow/brief.js';
-import { startChat, chatPending } from '../flow/chat.js';
+import { startChat, chatPending, endsWithQuestion } from '../flow/chat.js';
 import { QUESTION, dailyQuestionOpen, answerDaily } from '../flow/daily.js';
 import { bodyObject, str, conflict } from './http.js';
 
@@ -47,6 +47,14 @@ export function chiefRouter() {
     const { stage } = await computeStage(cid, req.session);
     if (stage === 'ask') {
       await answerQuestion({ companyId: cid, memberId: mid, text });
+    } else if (CHAT_STAGES.has(stage) && endsWithQuestion(text) && await dailyQuestionOpen(cid)) {
+      // A question while the daily question is open is answered, not filed as the daily answer.
+      // The daily question stays open (rule: a message ending in "?" is a question).
+      if (chatPending(cid)) throw conflict('busy', 'Chief is busy. Try again in a moment.');
+      await startChat({ companyId: cid, memberId: mid, text, stage, dailyOpen: true });
+    } else if (stage === 'drafting' && endsWithQuestion(text) && await dailyQuestionOpen(cid)) {
+      // Chief is drafting a brief and cannot chat; a question is never filed as the daily answer.
+      throw conflict('busy', 'Chief is busy. Try again in a moment.');
     } else if (stage !== 'name_chief' && await dailyQuestionOpen(cid)) {
       // The daily answer does not wait on a brief being drafted; it only needs Chief free.
       if (chatPending(cid)) throw conflict('busy', 'Chief is busy. Try again in a moment.');
