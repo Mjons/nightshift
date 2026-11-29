@@ -8,7 +8,7 @@ You make your own small "app" in Google Cloud. Nightshift then signs in to Googl
 
 It can:
 
-- Put a draft into your Gmail Drafts folder when you press **Put in Gmail drafts**.
+- Put a draft into your Gmail Drafts folder when you press **Put in Gmail drafts**. The email holds only the draft itself, with its title as the subject.
 - Make one folder in your Drive called **Nightshift drafts**, and save a draft there as a Google Doc when you press **Save to Drive**.
 - Read your Google account's email address, to show you which account is connected.
 

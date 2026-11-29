@@ -655,7 +655,7 @@ Why: the owner runs several projects (a kids' basketball club, High Signal, ...)
 Why: an approved draft lived only in `task.result`, reachable from the short Done list. The owner asked "where do the drafts go?". Step 1 of 3. Rules still live in `AGENTS.md`.
 
 ## D.1 One renderer
-- `server/flow/draft-text.js` (pure, no database or files): `renderCopyText(result, item)`, `renderDraftFile(result, item, { company, agent, day, status })`, `renderDraftBody`, `draftTitle`, `draftStatus(item)` (`waiting`, `approved`, `approved_edited`, `sent_back`), `STATUS_LABEL`, `safeFileTitle`, `draftFileName(day, title, n)`. Both shapes (ApplicantPage, GeneralDraft). Copy = `# title` + body; the file = `# title`, a header (Company, Drafted by, Date, Status), `---`, the same body. Agent text is written as text, control characters dropped. The dev mock imports the same file.
+- `server/flow/draft-text.js` (pure, no database or files): `renderCopyText(result, item)`, `renderEmailBody(result)` and `renderDraftHtml(result, item, meta)` (Phase 1.7, G.2), `renderDraftFile(result, item, { company, agent, day, status })`, `renderDraftBody`, `draftTitle`, `draftStatus(item)` (`waiting`, `approved`, `approved_edited`, `sent_back`), `STATUS_LABEL`, `safeFileTitle`, `draftFileName(day, title, n)`. Both shapes (ApplicantPage, GeneralDraft). Copy = `# title` + body; the file = `# title`, a header (Company, Drafted by, Date, Status), `---`, the same body. Agent text is written as text, control characters dropped. The dev mock imports the same file.
 
 ## D.2 Copy and Save to folder (not gated)
 | Method and path | Returns |
@@ -764,15 +764,15 @@ Session and `X-Nightshift` on writes, every query by the session's company, exce
 | Method and path | Body | Returns |
 | --- | --- | --- |
 | GET `/api/connections/google` | | GoogleState (G.3); 409 `not_configured`; 403 `highsignal` |
-| POST `/api/connections/google/start` | | `{ url }` of Google's sign-in; 409 `not_configured`; 403 `highsignal`, `locked` (module not unlocked) |
+| POST `/api/connections/google/start` | | `{ url }` of Google's sign-in; 409 `not_configured`; 403 `highsignal`, `locked` (module not unlocked); 503 `keyring_unavailable` (no usable `KEYRING_KEY`) |
 | GET `/api/connections/google/callback` | `?state&code` or `?state&error` from Google | 303 to `/?google=<connected, invalid, used, expired, denied, scopes, failed, not_configured or company>`. No session needed (the cookie is SameSite=Strict, so it does not come back from Google); does nothing without a valid, unexpired, unused state. `Referrer-Policy: no-referrer`. |
 | POST `/api/connections/google/disconnect` | | GoogleState; 409 `not_connected`. Revokes at Google (best effort), wipes the token. |
-| POST `/api/inbox/:id/gmail-draft` | `{ to? }` plain addresses, comma separated, at most 10, '' allowed | `{ ok, recipients, gmail_url: 'https://mail.google.com/mail/u/0/#drafts' }`; 400 bad To; 403 `highsignal`, `applicant_page`; 404; 409 `not_configured`, `not_connected`, `needs_reconnect`; 502 `google_unavailable`, `google_refused`, `google_busy`, `google_failed` |
+| POST `/api/inbox/:id/gmail-draft` | `{ to? }` plain addresses, comma separated, at most 10, '' allowed | `{ ok, recipients, gmail_url: 'https://mail.google.com/mail/?authuser=<URL-encoded account email>#drafts' }`; 400 bad To; 403 `highsignal`, `applicant_page`; 404; 409 `not_configured`, `not_connected`, `needs_reconnect`; 502 `google_unavailable`, `google_refused`, `google_busy`, `google_failed` |
 | POST `/api/inbox/:id/drive` | | `{ ok, file_id, web_view_link, folder: 'Nightshift drafts' }`; same refusals |
 | POST `/api/inbox/:id/copied` | | `{ ok: true }`; logs `draft.copied` (the client calls it after a copy worked); 404 as `/text` |
 
-- Gmail: an RFC 2822 message (To when given, Subject as RFC 2047 UTF-8 encoded words, `text/plain; charset="UTF-8"`, base64 body = the renderer's Copy text), base64url, `POST users/me/drafts`. CR, LF and control characters are stripped from every header value; addresses must be plain `local@domain`. There is no sending call anywhere (a test scans `server/` and `client/src`).
-- Drive: the folder "Nightshift drafts" (`application/vnd.google-apps.folder`) is made once per connection and remembered in `drive_folder_id` (checked with `GET files/:id?fields=id,trashed`; gone or in the bin means a new one; a reconnect to the same account keeps it). The draft goes up as `multipart/related` to `files?uploadType=multipart&fields=id,webViewLink` with metadata `{ name: '<company day> <title>', mimeType: 'application/vnd.google-apps.document', parents: [folder] }` and the Save to folder file text as `text/plain`. A `web_view_link` that is not a Google https address is replaced with `https://docs.google.com/document/d/<id>/edit`.
+- Gmail: an RFC 2822 message (To when given, Subject as RFC 2047 UTF-8 encoded words, `text/plain; charset="UTF-8"`, base64 body = `renderEmailBody`: only the draft's `draft` text, no title line and no other section), base64url, `POST users/me/drafts`. CR, LF and control characters are stripped from every header value; addresses must be plain `local@domain`. There is no sending call anywhere (a test scans `server/` and `client/src`).
+- Drive: the folder "Nightshift drafts" (`application/vnd.google-apps.folder`) is made once per connection and remembered in `drive_folder_id` (checked with `GET files/:id?fields=id,trashed`; gone or in the bin means a new one; a reconnect to the same account keeps it). The draft goes up as `multipart/related` to `files?uploadType=multipart&fields=id,webViewLink` with metadata `{ name: '<company day> <title>', mimeType: 'application/vnd.google-apps.document', parents: [folder] }` and the Save to folder file text as simple HTML (`renderDraftHtml`, `text/html`): `# ` an h1, `## ` an h2, `- ` list items, `---` a rule, other lines paragraphs, every piece of text escaped. A `web_view_link` that is not a Google https address is replaced with `https://docs.google.com/document/d/<id>/edit`.
 - Only `server/routes/google.js` uses `server/flow/google-drafts.js` (a test checks it). No agent, queue, ticker or job imports any Google file. `rungs.js` and `gate.js` did not change; agents get no Google tool.
 
 ## G.3 State
@@ -808,7 +808,7 @@ Session and `X-Nightshift` on writes, every query by the session's company, exce
 
 # Starters (Phase 1.8)
 
-Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 62 and 63. This phase ships the catalog and the labelling. It ships no piece, no offer and nothing on screen.
+Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 71 and 72. This phase ships the catalog and the labelling. It ships no piece, no offer and nothing on screen.
 
 ## T.0 What a starter is
 A premade piece for one common kind of work. Data only. The owner never sees the word and never browses the catalog. `config/starters/*.json` and `server/starters.js` are lead files.

@@ -19,7 +19,7 @@ import { query, tx } from '../db/pool.js';
 import { logEvent } from '../events/log.js';
 import { now as clockNow } from '../clock.js';
 import { HttpError, conflict } from '../routes/http.js';
-import { encryptSecret, decryptSecret } from './crypto.js';
+import { encryptSecret, decryptSecret, KeyringError } from './crypto.js';
 import { getCompanyById, isHighSignal } from './company.js';
 
 export const PROVIDER = 'google';
@@ -291,11 +291,18 @@ export async function startConnect({ companyId, memberId }) {
   const state = crypto.randomBytes(32).toString('base64url');
   const verifier = crypto.randomBytes(48).toString('base64url'); // 64 characters, inside PKCE's 43 to 128
   const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  let sealed;
+  try {
+    sealed = encryptSecret(verifier);
+  } catch (err) {
+    // No usable KEYRING_KEY: nothing can be stored safely, so nothing starts. The message is plain.
+    throw new HttpError(503, 'keyring_unavailable', err instanceof KeyringError ? err.message : 'Nightshift cannot store the sign-in safely right now.');
+  }
   const created = new Date();
   await query(
     `insert into oauth_state (company_id, member_id, provider, state_hash, code_verifier, created_at, expires_at)
      values ($1, $2, $3, $4, $5, $6, $7)`,
-    [companyId, memberId, PROVIDER, hashState(state), encryptSecret(verifier), created, new Date(created.getTime() + STATE_TTL_MS)]);
+    [companyId, memberId, PROVIDER, hashState(state), sealed, created, new Date(created.getTime() + STATE_TTL_MS)]);
   const url = new URL(endpoints().auth);
   url.search = new URLSearchParams({
     client_id: cfg.clientId,

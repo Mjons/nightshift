@@ -341,9 +341,35 @@ after(async () => {
   fs.rmSync(TMP, { recursive: true, force: true });
 });
 
+// ---- the renderers (pure) --------------------------------------------------------------------------
+
+test('renderer: the email body is only the draft; the Drive HTML has structure and escapes agent text', () => {
+  const { renderEmailBody, renderDraftHtml, renderDraftFile } = m.text;
+  const r = general('Gym <b>booking</b>', {
+    draft: 'Hi all,\r\n<script>alert(1)</script>\u0007\n\n- bring shoes\nCoach', summary: 'Sum & more', questions: ['One\ntwo'],
+  });
+  assert.equal(renderEmailBody(r), 'Hi all,\n<script>alert(1)</script>\n\n- bring shoes\nCoach\n', 'text stays as typed; control characters dropped');
+  assert.equal(renderEmailBody(page('app-1')), '', 'an applicant page has no email body');
+  const meta = { company: 'Hoops & Co', agent: 'Drafter', day: '2026-11-29', status: 'waiting' };
+  const html = renderDraftHtml(r, {}, meta);
+  assert.match(html, /^<!doctype html><html><head><meta charset="utf-8"><title>Gym &lt;b&gt;booking&lt;\/b&gt;<\/title>/);
+  assert.match(html, /<h1>Gym &lt;b&gt;booking&lt;\/b&gt;<\/h1>/);
+  assert.match(html, /<p>Company: Hoops &amp; Co<br>Drafted by: Drafter<br>Date: 2026-11-29<br>Status: Waiting for your review<\/p>\n<hr>/);
+  assert.match(html, /<p>Sum &amp; more<\/p>/);
+  assert.match(html, /<h2>Draft<\/h2>\n<p>Hi all,<br>&lt;script&gt;alert\(1\)&lt;\/script&gt;<\/p>\n<ul><li>bring shoes<\/li><\/ul>\n<p>Coach<\/p>/);
+  assert.match(html, /<h2>Questions for you<\/h2>\n<ul><li>One<br>two<\/li><\/ul>/);
+  assert.doesNotMatch(html, /<script|<b>/, 'nothing an agent wrote becomes markup');
+  // Same words as the saved file, only marked up.
+  const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  for (const line of renderDraftFile(r, {}, meta).split('\n')) {
+    const t = line.replace(/^(#+ |- )/, '').trim();
+    if (t && t !== '---') assert.ok(html.includes(esc(t)), `missing: ${t}`);
+  }
+});
+
 // ---- not set up ------------------------------------------------------------------------------------
 
-test('setup: High Signal and two blank companies; every company has the google row, locked', async () => {
+test('setup: High Signal and three blank companies; every company has the google row, locked', async () => {
   assert.equal((await api('POST', '/api/setup', { name: 'Michael', password: 'correct horse' })).status, 201);
   assert.equal((await api('POST', '/api/chief/name', { name: 'Nova' })).status, 200);
   ids.hs = (await state()).company.id;
@@ -631,7 +657,9 @@ test('Put in Gmail drafts: a draft in Gmail, never sent, logged; To is validated
   await switchTo(ids.hoops);
   const r = await api('POST', `/api/inbox/${ids.hoopsItem}/gmail-draft`, { to: ' parent@example.com, coach.two+club@school.example.org ,PARENT@example.com' });
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.deepEqual(r.body, { ok: true, recipients: 2, gmail_url: 'https://mail.google.com/mail/u/0/#drafts' });
+  // The link opens the connected account's drafts, even with several accounts signed in.
+  assert.deepEqual(r.body, { ok: true, recipients: 2, gmail_url: 'https://mail.google.com/mail/?authuser=coach%40example.com#drafts' });
+  assert.equal(m.gdrafts.gmailDraftsUrl('a+b c@example.com'), 'https://mail.google.com/mail/?authuser=a%2Bb%20c%40example.com#drafts');
   const call = g.requests.filter((x) => x.path === '/gmail/v1/users/me/drafts').at(-1);
   assert.equal(call.method, 'POST');
   assert.match(call.headers.authorization, /^Bearer ya29-/);
@@ -644,9 +672,10 @@ test('Put in Gmail drafts: a draft in Gmail, never sent, logged; To is validated
   const subject = head.match(/^Subject: (.+(?:\r\n .+)*)/m)[1].split('\r\n ').map((w) => Buffer.from(w.match(/^=\?UTF-8\?B\?(.*)\?=$/)[1], 'base64').toString('utf8')).join('');
   assert.equal(subject, 'Email to parents');
   assert.match(head, /Content-Type: text\/plain; charset="UTF-8"/);
+  // The body is only the draft itself: no title line, no summary, assumptions, questions or sources.
   const text = Buffer.from(body.replace(/\r\n/g, ''), 'base64').toString('utf8');
-  const copy = (await api('GET', `/api/inbox/${ids.hoopsItem}/text`)).body.text;
-  assert.equal(text, copy.replace(/\n/g, '\r\n'));
+  assert.equal(text, 'Hi all,\r\nPractice moves to 10:00 on Saturday.\r\nCoach\r\n');
+  assert.doesNotMatch(text, /^#|Email to parents|A short note|Assumptions|Questions|Sources|Your answer/m);
   const ev = (await eventsIn(ids.hoops, 'draft.gmail_drafted')).at(-1);
   assert.equal(ev.actor_type, 'member');
   assert.deepEqual(ev.details, { needs_you_id: ids.hoopsItem, recipients: 2 });
@@ -691,8 +720,13 @@ test('Save to Drive: one "Nightshift drafts" folder, remembered, and a Google Do
   assert.deepEqual(doc.meta.parents, [folderId]);
   const day = m.clock.dayKey((await company(ids.hoops)).timezone);
   assert.equal(doc.meta.name, `${day} Email to parents`);
-  assert.match(doc.parts[1].head, /Content-Type: text\/plain; charset=UTF-8/);
-  assert.match(doc.text, /^# Email to parents\n\nCompany: Downtown Hoops\nDrafted by: Drafter\n/);
+  // The full Save to folder text, as simple HTML: headings, paragraphs and lists, no markdown markers.
+  assert.match(doc.parts[1].head, /Content-Type: text\/html; charset=UTF-8/);
+  assert.match(doc.text, /<h1>Email to parents<\/h1>\n<p>Company: Downtown Hoops<br>Drafted by: Drafter<br>Date: /);
+  assert.match(doc.text, /<h2>Draft<\/h2>\n<p>Hi all,<br>Practice moves to 10:00 on Saturday\.<br>Coach<\/p>/);
+  assert.match(doc.text, /<h2>Assumptions<\/h2>\n<ul><li>You send it yourself\.<\/li><\/ul>/);
+  assert.match(doc.text, /<hr>/);
+  assert.doesNotMatch(doc.text, /(^|>)\s*(# |## |- )/m, 'no markdown markers left');
   assert.deepEqual(r.body, { ok: true, file_id: doc.id, web_view_link: `https://docs.google.com/document/d/${doc.id}/edit?usp=drivesdk`, folder: 'Nightshift drafts' });
   const ev = (await eventsIn(ids.hoops, 'draft.drive_saved')).at(-1);
   assert.deepEqual(ev.details, { needs_you_id: ids.hoopsItem, file_id: doc.id });

@@ -351,16 +351,75 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - Renames take a per-company lock, so two quick renames cannot both take the same name. The Roster's naming has the same gap and is left as it was.
 - The promotion offer key now counts moves down, so a rung lost by a miss can be offered again once earned back, as Chief already says. Agents never moved down keep the old key.
 
+## Phase 1.7: Google connection (2026-11-29)
+
+### 61. One connection per company, held by Nightshift only
+- A company is "set up for Google" only when both `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are set. With either missing, nothing Google shows, the module is never offered and the routes answer 409 with the setup doc's name.
+- Every sign-in makes a new `connection` row. A live row for the same company (connected or waiting for a reconnect) is marked disconnected first, its token wiped. Rows are never deleted, so the log and the table tell the same story.
+- The Drive folder id carries over to the new row when the account email is the same (any case), so a weekly reconnect never makes a second "Nightshift drafts" folder.
+- When a reconnect replaces a different Google account, the old account's token is revoked at Google. With the same account it is not: Google can cancel the whole grant for the app on a revoke, which would kill the token just issued.
+- Access tokens live only in the server's memory. A restart costs one refresh.
+- `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` were added to the variables kept out of agent processes (`runner.js` `PARENT_ONLY_ENV`, `worker.js` `SDK_ENV_DROP`). `rungs.js` and `gate.js` did not change.
+
+### 62. The sign-in
+- The state is 32 random bytes. The server stores only its sha256, with the PKCE verifier encrypted (`encryptSecret`), bound to the company and member that pressed Connect, in `oauth_state`, for 10 minutes of real time (not the dev clock: Google's side runs on real time).
+- The session cookie is SameSite=Strict, so it does not come back on Google's redirect. The callback finds the flow by its state alone. It claims the state first, in its own transaction, so a state is spent even when the rest fails. Then it checks: not expired, Google did not report an error, the company still exists, is not archived and is not High Signal, and the member is still its owner. Then the code exchange, then a 303 to `/?google=<reason>` with `Referrer-Policy: no-referrer`. The browser's next fetches from the app are same-site, so the normal session takes over.
+- The account email comes from the OpenID userinfo endpoint over TLS with the new access token. The id_token is not read, so there is no signature or claim to check.
+- Google lets the owner untick a box on the consent screen. Without both Gmail compose and Drive file, nothing is connected, the token is revoked, and the page says to connect again with both ticked.
+- Starting a sign-in is not logged (nothing has happened yet). A sign-in that comes back with a valid state but does not finish logs `connection.failed { provider, reason }`. This event was not in the brief; it keeps "every action by a person is logged" true for a denied or expired sign-in.
+- Nightshift must be opened at http://127.0.0.1:4747, not localhost: Google returns to 127.0.0.1, and the session cookie belongs to the host it was set on. The setup doc says so.
+
+### 63. Tokens going bad
+- A token is refreshed a minute before Google's expiry, and once more on a 401 from Gmail or Drive.
+- A 400 or 401 from the token endpoint on refresh (revoked, or expired after about 7 days while the OAuth app is in testing mode) marks the connection `needs_reconnect`, wipes the token and logs `connection.needs_reconnect` (actor system). A network failure or a 5xx is a plain 502 and changes nothing.
+- A 403 from Gmail or Drive says to check that both APIs are on in the Google Cloud project. Google's own error text is never passed to the browser or the log.
+
+### 64. Put in Gmail drafts
+- The body is only the draft itself (`renderEmailBody` in `draft-text.js`, the one place a draft becomes text): a general draft's `draft` field as plain text. No title line (the title is the subject), no summary, assumptions, questions or sources: those are notes for the owner, not for the reader of the email. Lead review changed this from the first version, which used the full Copy text. There is no From header: Gmail fills in the connected account.
+- To: plain addresses only (no display names, quotes or brackets), at most 10, repeats dropped (any case), empty allowed. CR, LF and every control character are taken out of every header value, and a To with any control character is refused outright.
+- The event carries the number of recipients, not the addresses: they are other people's personal data and the log is append-only.
+- The link is `https://mail.google.com/mail/?authuser=<URL-encoded account email>#drafts`, so the connected account's drafts open even with several Google accounts signed in to the browser (`mail/u/0` opened whichever was first; changed in lead review).
+
+### 65. Save to Drive
+- The doc keeps the full Save to folder text (title, Company, Drafted by, Date, Status, the draft, assumptions, questions, sources): it is a document for the owner. It goes up as simple HTML (`renderDraftHtml` in `draft-text.js`) and Google converts it to a Doc, so it reads with real headings and lists instead of "#" and "-" markers. Chosen over stripping the markers from plain text because the structure survives. The HTML is made from the same file text line by line, so the words never drift from Save to folder; every piece of text is escaped, so nothing an agent wrote becomes markup. Named "<company's day> <title>".
+- Every save checks the remembered folder (`GET files/:id?fields=id,trashed`). Gone or in the bin means a new folder, remembered. That is one extra call per save, and it keeps docs from landing in the bin.
+- Two quick presses share one folder make (an in-process lock per connection).
+- `webViewLink` is used only when it is a Google https address; otherwise the plain doc address is built from the id. The client opens links only to google.com addresses.
+
+### 66. Copy is now logged
+- DECISIONS #46 said Copy is a read and not logged. Gmail and Drive count copies, and a copy is a person's action, so the client now calls `POST /api/inbox/:id/copied` after the text reached the clipboard. The GET stays unlogged because the page fetches the text when it opens, before any click. A failed log call never fails the copy.
+
+### 67. The seventh piece
+- `google` is last in the framework, so every earlier piece keeps its place and order. On a day when another piece also holds, that one comes first.
+- Whether a module can exist at all for a company is one rule, `moduleAvailable` in `server/guide/offers.js`, used by the offer loop, unlock on request, the next locked piece and Chief's framework hints. It sits there rather than in `effects.js`, so tests that swap the effects can never make Google offerable by accident.
+- High Signal never gets the piece: no offer, no outline, no unlock on request, `State.google` null, and both buttons refused on the server (403 `highsignal`). An applicant-page result in any company is refused too (403 `applicant_page`).
+- Asking Chief for it without the setup unlocks nothing, and the server adds one fixed sentence naming `docs/google-setup.md` unless the reply already names it. In High Signal the fixed sentence says the sample never connects. Rules lead; the model's words do not decide.
+- Chief's guide for a blank company never names applicants or High Signal (existing tests require it); the High Signal guide says it never connects. The chat context carries whether Google is set up and connected, never the email.
+
+### 68. Where the controls are
+- Accepting the offer answers it, then goes straight to Google's sign-in. If the sign-in cannot start, the card keeps a Connect Google button and points to the header.
+- Asking Chief unlocks the piece but does not leave the page (the owner would lose Chief's answer mid-read). Connect Google then shows in the line under the company name.
+- That line shows "Google: <email>" when connected, Reconnect Google when Google asked again, and Connect Google once unlocked and never connected. After the owner disconnects on purpose it shows nothing, to not nag; Connect stays in Manage companies.
+- Manage companies shows the Google row for the current company once the piece is unlocked or a connection existed before. Disconnect asks in the page first.
+- On the draft page, Save to Drive sits on its own row above the To field, so To clearly belongs to Gmail. Waiting for a reconnect, the page shows one plain line and Reconnect Google instead of the buttons.
+
+### 69. Smaller choices
+- The brief said this folder is not a git repository and not to add git. It is one by now (a snapshot commit, "Gmail and Drive in progress", landed while this was being built). As told, this worker made no commit and no branch: one worker agent made the change in place (AGENTS.md section 2 asks for a worktree per worker).
+- The doctor reports only "set" or "not set" for the two Google values, and warns when only one is set.
+- Subjects are folded into RFC 2047 encoded words of at most 39 bytes, so even the first line stays under 78 characters.
+- `test/helpers/testdb.js` blanks `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, so tests never pick up the owner's real Google client from `.env`. Without that, the Drafts tests failed once the values were set (a Google offer took the day's one offer). `test/google.test.js` sets its own fake client.
+- The dev mock has `MOCK_GOOGLE=off|offer|on|connected|reconnect` and a fake Google consent page. Its callback, like the server's, needs no sign-in.
+
 ## Phase 1.8: Starters (2026-11-29)
 
-### 61. Git is back, with a worktree per agent
-- The folder had no git since it moved to Laptop Beast. Michael said to set it up. The old history came from `nightshift-history.bundle` (58 commits, up to Phase 1.3). One snapshot commit on `main` holds everything built in the folder since: Phases 1.4 to 1.6, and the Gmail and Drive work as it stood, still in progress.
+### 70. Git is back, with a worktree per agent
+- The folder had no git since it moved to Laptop Beast. Michael said to set it up. The old history came from `nightshift-history.bundle` (58 commits, up to Phase 1.3). One snapshot commit on `main` holds everything built in the folder since: Phases 1.4 to 1.6, and the Gmail and Drive work as it stood, still in progress. A second commit holds that work finished (decisions 61 to 69).
 - `origin` is Michael's GitHub repository. Nothing is pushed until he says so.
 - Worktrees live in `C:\projects\nightshift-worktrees\<name>`, outside the project. Each has its own packages (`npm ci`) and its own Postgres cluster (`npm run setup` takes the next free port), so a worker's migrations and test data never touch the main folder's database.
 - `.vscode/` stays out of git.
 - **Undo:** delete the `.git` folder. No working file was changed.
 
-### 62. Starters: premade pieces for common kinds of work
+### 71. Starters: premade pieces for common kinds of work
 - **Michael's direction:** Nightshift is custom and modular: you get what you need when you need it. Most owners need the same few things, so those are premade, called on when needed and changed to fit.
 - **What:** a catalog of starters in `config/starters`, one JSON file each. A starter is a kind of work (chasing money, a weekly update) plus the List, Routine or Note that fits it, starting points for the brief, and Chief's line for the offer. It sits on top of the three shapes in `docs/design-growing-pieces.md` and fixes that design's weak spot, a grown List that starts with the generic columns Who, Done, Note.
 - **Called "starter" in code** because "template" already means the company type (blank or High Signal). The owner never sees either word.
@@ -370,9 +429,9 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **A starter never carries a tool, an action, a switch or anything that runs.** The loader refuses every field it does not know, links, markup, formulas and any column kind beyond text, yes or no, date, number and pick one. A bad file stops the server at start with the file and field named.
 - **The first 14:** money owed, bills to pay, quotes, customer replies, lead follow-ups, complaints and reviews, regular update, social posts, hiring prep, welcome tasks, rota, meeting follow-ups, supplier orders, deadlines. Money owed, regular update and lead follow-ups carry all three shapes. The hiring list is owner only: no agent reads it.
 - **This list is a guess** at what most owners need. `loadmap.item_added` now records which starter the work matched, so the log will show which ones fit and which never come up.
-- **Built:** step 1 (the catalog and its loader) and step 2 (kinds of work use it, decision 63). **Not built:** the Note, the List, asking for a piece, the Routine. Nothing on screen changes yet.
+- **Built:** step 1 (the catalog and its loader) and step 2 (kinds of work use it, decision 72). **Not built:** the Note, the List, asking for a piece, the Routine. Nothing on screen changes yet.
 
-### 63. How kinds of work use the catalog
+### 72. How kinds of work use the catalog
 - Chief's Load Map run is given the catalog's kinds of work that the company does not already have. The order of use is: a kind the company already has, then a catalog kind, then a new key. The company's own history comes first so its counts never split.
 - A key from the catalog always gets the catalog's label, whatever wording the model sent back.
 - `task_type` records `starter_key` and `starter_version` (migration 010). A kind made before the catalog under the same key keeps the label the company knows and is linked the next time it is used.
@@ -380,7 +439,7 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - Test mode matches the owner's words against the starters' words (whole words, longest match wins). Real runs are labelled by the model, which reads the same words as hints.
 - **Gaps, left as they are:** an item the owner types into the Load Map by hand has no kind, so it goes to general drafting and counts toward no starter. The same holds for the day-one answer. A company that already has its own key for the same work (say `fee_reminder`) keeps counting under it and is not linked to a starter.
 
-### 64. Defaults for the open questions in the growing-pieces design
+### 73. Defaults for the open questions in the growing-pieces design
 Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growing-pieces.md` only matter from the Note onward, and nothing is built on them yet. Until he says otherwise the design's own recommendations stand:
 - 3: grown pieces share the one offer a day with the path.
 - 4: "Don't ask again" is for good, for that kind of work. Asking Chief still works.

@@ -16,12 +16,18 @@ import { logEvent } from '../events/log.js';
 import { dayKey } from '../clock.js';
 import { getCompanyById, isHighSignal } from './company.js';
 import { loadDraft, draftStatus } from './drafts.js';
-import { draftTitle, renderCopyText, renderDraftFile, isGeneralDraft, oneLine } from './draft-text.js';
+import { draftTitle, renderEmailBody, renderDraftHtml, isGeneralDraft, oneLine } from './draft-text.js';
 import {
   HIGHSIGNAL_MESSAGE, callGoogle, endpoints, googleRefused, rememberFolder, requireConnection,
 } from './google.js';
 
-export const GMAIL_DRAFTS_URL = 'https://mail.google.com/mail/u/0/#drafts';
+/**
+ * Gmail's drafts for the connected account. authuser picks that account even when several Google
+ * accounts are signed in to the browser (mail/u/0 would open whichever is first).
+ */
+export function gmailDraftsUrl(email) {
+  return `https://mail.google.com/mail/?authuser=${encodeURIComponent(String(email || ''))}#drafts`;
+}
 export const DRIVE_FOLDER_NAME = 'Nightshift drafts';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const DOC_MIME = 'application/vnd.google-apps.document';
@@ -113,13 +119,14 @@ async function draftForGoogle(companyId, itemId) {
 // ---- Gmail -------------------------------------------------------------------------------------
 
 /**
- * Put in Gmail drafts. Creates a draft in the connected account and never sends it.
+ * Put in Gmail drafts. Creates a draft in the connected account and never sends it. The body is
+ * only the draft itself (renderEmailBody); the subject is its title.
  * -> { ok, recipients, gmail_url }
  */
 export async function putInGmailDrafts({ companyId, memberId, itemId, to }) {
   const recipients = parseRecipients(to);
   const { d, conn } = await draftForGoogle(companyId, itemId);
-  const raw = Buffer.from(buildMessage({ to: recipients, subject: draftTitle(d.result, d), text: renderCopyText(d.result, d) }), 'utf8')
+  const raw = Buffer.from(buildMessage({ to: recipients, subject: draftTitle(d.result, d), text: renderEmailBody(d.result) }), 'utf8')
     .toString('base64url');
   const res = await callGoogle(conn, () => ({
     url: `${endpoints().gmail}/users/me/drafts`,
@@ -133,7 +140,7 @@ export async function putInGmailDrafts({ companyId, memberId, itemId, to }) {
     kind: 'draft.gmail_drafted', subject_type: 'task', subject_id: d.task_id,
     details: { needs_you_id: d.id, recipients: recipients.length },
   });
-  return { ok: true, recipients: recipients.length, gmail_url: GMAIL_DRAFTS_URL };
+  return { ok: true, recipients: recipients.length, gmail_url: gmailDraftsUrl(conn.account_email) };
 }
 
 // ---- Drive -------------------------------------------------------------------------------------
@@ -179,21 +186,22 @@ function docLink(id, link) {
 
 /**
  * Save to Drive: the draft as a Google Doc in the "Nightshift drafts" folder (made once per
- * connection and remembered). Same text as Save to folder. -> { ok, file_id, web_view_link, folder }
+ * connection and remembered). Same text as Save to folder, sent as simple HTML. -> { ok, file_id, web_view_link, folder }
  */
 export async function saveToDrive({ companyId, memberId, itemId }) {
   const { d, company, conn } = await draftForGoogle(companyId, itemId);
   const folderId = await ensureFolder(conn);
   const day = dayKey(company.timezone);
   const title = draftTitle(d.result, d);
-  const text = renderDraftFile(d.result, d, { company: company.name, agent: d.agent_name, day, status: draftStatus(d) });
+  // The same text as Save to folder, as simple HTML, so the Doc gets real headings and lists.
+  const text = renderDraftHtml(d.result, d, { company: company.name, agent: d.agent_name, day, status: draftStatus(d) });
   const name = `${day} ${oneLine(title) || 'Draft'}`.slice(0, 200);
   let boundary;
   do boundary = `nightshift-${crypto.randomBytes(16).toString('hex')}`; while (text.includes(boundary));
   const meta = JSON.stringify({ name, mimeType: DOC_MIME, parents: [folderId] });
   const body = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`
-    + `--${boundary}\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n${text}\r\n`
+    + `--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${text}\r\n`
     + `--${boundary}--\r\n`, 'utf8');
   const res = await callGoogle(conn, () => ({
     url: `${endpoints().upload}/files?uploadType=multipart&fields=id,webViewLink`,
