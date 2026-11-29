@@ -6,7 +6,7 @@ Interfaces between the parts of Nightshift. The lead wrote this and workers buil
 
 Standing rules live in `AGENTS.md` and nowhere else. Read it first. This file only describes interfaces.
 
-Files only the lead edits: `AGENTS.md`, `CLAUDE.md`, `CONTRACTS.md`, `DECISIONS.md`, `package.json`, `server/env.js`, `server/config.js`, `server/db/pool.js`, `server/events/log.js`, `server/db/migrations/*`, `sample/highsignal/*`, `config/*`, `test/helpers/testdb.js`. Each worker owns the files listed for it in section 9.
+Files only the lead edits: `AGENTS.md`, `CLAUDE.md`, `CONTRACTS.md`, `DECISIONS.md`, `package.json`, `server/env.js`, `server/config.js`, `server/db/pool.js`, `server/events/log.js`, `server/db/migrations/*`, `sample/highsignal/*`, `config/*`, `server/starters.js`, `test/helpers/testdb.js`. Each worker owns the files listed for it in section 9.
 
 Installed packages: express 5, pg, zod 4, react 19, react-dom, vite 7, @vitejs/plugin-react, @fontsource/space-grotesk, @fontsource/ibm-plex-mono, @anthropic-ai/claude-agent-sdk 0.3.332.
 
@@ -803,3 +803,55 @@ Session and `X-Nightshift` on writes, every query by the session's company, exce
 - Offer card: Connect Google answers the offer and goes straight to Google's sign-in.
 - Back from Google, `/?google=<reason>` shows one plain note and is taken out of the address bar.
 - `client/dev/mock-server.js`: `MOCK_GOOGLE=off|offer|on|connected|reconnect` (or `google=` on `/__mock/go`), a fake Google consent page, every route above.
+
+---
+
+# Starters (Phase 1.8)
+
+Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 62 and 63. This phase ships the catalog and the labelling. It ships no piece, no offer and nothing on screen.
+
+## T.0 What a starter is
+A premade piece for one common kind of work. Data only. The owner never sees the word and never browses the catalog. `config/starters/*.json` and `server/starters.js` are lead files.
+
+## T.1 The file (`config/starters/<key>.json`)
+```js
+{ key: 'money_owed',              // lower_snake, 2 to 40 chars, same as the file name; also the task_type key
+  version: 1,                     // raise it when the file changes
+  label: 'payment reminder',      // lower case, singular; read as "6 payment reminder tasks"
+  about: 'one line for Chief: what this kind of work covers',
+  words: ['owe', 'unpaid', 'fees'],  // 1 to 12 plain words or short phrases owners use for it
+  brief: { goal, done_looks_like, limits, check_in, access_needed },
+  list: { name, purpose, owner_only, say, columns: [{ key, label, kind, options? }] },
+  routine: { name, purpose, every: 'day' | 'week' | 'month', say },
+  note: { name, purpose, say } }
+```
+- At least one of `list`, `routine`, `note`. `brief` is required.
+- Column `kind`: `text`, `yes_no`, `date`, `number`, `pick_one` (with `options`, 2 to 8). At most 6 columns.
+- `owner_only: true` means no agent is ever given the list's rows.
+- `say` is Chief's line for the offer. Its only placeholder is `{count}`.
+- Refused: any other field, `<`, `>`, backticks, braces, links, em or en dashes, text that starts with `=`, `+`, `-` or `@`, an exclamation mark in `say`, the keys `general` and `applicant_review`.
+- Across files: at most 30 starters, no shared label, no shared word (hyphens and spaces count as the same).
+
+## T.2 `server/starters.js`
+```js
+starters()                 // -> { list: [starter], byKey: Map }, frozen, read once; throws StarterError on a bad file
+starterFor(key)            // -> starter or null
+starterKinds()             // -> [{ key, label, about, words }] for Chief, in file name order
+starterForText(text)       // -> starter or null; whole words, longest match wins; for test mode and tests
+parseStarter(raw, { file })  loadStarters(dir)  _setStarters(catalog)   // for tests
+```
+`server/index.js` calls `starters()` first in `start()`. The module reads only its own folder: no `.env`, no database.
+
+## T.3 Chief's Load Map run
+- `chief_loadmap` input gains `starters: [{ key, label, about, words }]`: the catalog minus every key already in `task_types`.
+- The prompt lists them under "Common kinds of work", after "Task types that exist". Rule for `type_key`: an existing task type when one fits, else a common kind when one fits, else a new short key.
+- The server sets `type_label` to the starter's label for any item whose `type_key` is a starter key.
+- `loadmap.item_added` details gain `starter: '<key>'` when the item matched one.
+- Simulated `chief_loadmap`: a piece of the owner's text that uses a starter's word gets that starter's key and label. Applicant work in the High Signal sample still goes to `applicant_review` first.
+
+## T.4 Data
+- Migration `010_starters.sql`: `task_type.starter_key text`, `task_type.starter_version integer`, both null or both set.
+- `ensureTaskType(client, companyId, key, label)`: for a starter key, a new row takes the starter's label, key and version. An existing row with no starter keeps its label and gets the key and version. A row already linked is not touched.
+
+## T.5 Not built
+The `piece` tables, piece offers, "Don't ask again", the Note, the List, asking Chief for a piece, the Routine, and any use of a starter's `brief`, `list`, `routine` or `note` blocks. They are checked at start and used by nothing yet.

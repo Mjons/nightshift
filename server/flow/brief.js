@@ -16,6 +16,7 @@ import { validateBriefDraft, BRIEF_FIELDS } from './shapes.js';
 import { kickQueue, maybeCompleteBrief } from './queue.js';
 import { track } from './background.js';
 import { chiefRules } from './rules.js';
+import { starterFor } from '../starters.js';
 
 export const LINES = {
   answered: "Let's hand that off. I'll draft the brief.",
@@ -108,12 +109,20 @@ export async function workerForType(client, companyId, taskType) {
   return rows[0] || null;
 }
 
-/** A task type by key, made on the fly (general-draft playbook) the first time it is seen. */
+/**
+ * A task type by key, made on the fly (general-draft playbook) the first time it is seen. A key
+ * from the starters catalog takes the catalog's label and records which starter (and version) it
+ * came from. A type made before the catalog keeps its label and is linked the next time it is used.
+ */
 export async function ensureTaskType(client, companyId, key, label) {
+  const starter = starterFor(key);
   await client.query(
-    `insert into task_type (company_id, key, label, playbook, created_at)
-     values ($1, $2, $3, 'general-draft', $4) on conflict (company_id, key) do nothing`,
-    [companyId, key, label, now()]);
+    `insert into task_type (company_id, key, label, playbook, starter_key, starter_version, created_at)
+     values ($1, $2, $3, 'general-draft', $4, $5, $6)
+     on conflict (company_id, key) do update
+       set starter_key = excluded.starter_key, starter_version = excluded.starter_version
+     where task_type.starter_key is null and excluded.starter_key is not null`,
+    [companyId, key, starter ? starter.label : label, starter?.key ?? null, starter?.version ?? null, now()]);
   const { rows: [t] } = await client.query('select * from task_type where company_id = $1 and key = $2', [companyId, key]);
   return t;
 }

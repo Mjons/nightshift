@@ -243,7 +243,7 @@ Rules:
 - detail: one or two sentences from what they wrote. Do not invent facts.
 - bucket: "keep" for anything only the owner should do: pricing, refunds and money decisions, relationships, hiring and firing, and anything that touches a red line, ${redLineExample}. "hand_off" for repeat work an agent could read, prepare or draft.
 - reason: one short line on why that bucket.
-- type_key: lower_snake_case. Use a key from "Task types that exist" when one fits. Otherwise make a new short one.
+- type_key: lower_snake_case. Use a key from "Task types that exist" when one fits. Otherwise use a key from "Common kinds of work" when one fits. Only when neither fits, make a new short one. The same kind of work always gets the same key, however the owner words it.
 - type_label: a short singular noun phrase, lower case, for example "member follow-up". It is read in sentences like "6 member follow-up tasks". When you reuse a key, use its label.
 - say: one short line you say with the result.
 
@@ -429,6 +429,16 @@ export function chiefLoadMapPrompt(input = {}) {
   const types = (Array.isArray(input.task_types) ? input.task_types : []).slice(0, 40)
     .map((t) => `- ${line(t && t.key, 40)}: ${line(t && t.label, 80)}`)
     .join('\n');
+  // The starters catalog (server/starters.js): key, label, what it covers, and a few of the plain
+  // words owners use for it. Only for labelling. Nothing here is offered or made by this run.
+  const kinds = (Array.isArray(input.starters) ? input.starters : []).slice(0, 30)
+    .filter((s) => s && typeof s.key === 'string' && typeof s.label === 'string')
+    .map((s) => {
+      const said = (Array.isArray(s.words) ? s.words : []).filter((w) => typeof w === 'string').slice(0, 6)
+        .map((w) => line(w, 30)).join(', ');
+      return `- ${line(s.key, 40)}: ${line(s.label, 60)}. ${line(s.about, 200)}${said ? ` Often said as: ${said}.` : ''}`;
+    })
+    .join('\n');
   return `Owner: ${clip(input.owner_name, 80)}
 Company: ${clip(input.company_name, 80)}
 
@@ -437,6 +447,9 @@ ${existing || '(nothing yet)'}
 
 Task types that exist:
 ${types || '(none yet)'}
+
+Common kinds of work:
+${kinds || '(none)'}
 
 What the owner wrote:
 <owner_text>

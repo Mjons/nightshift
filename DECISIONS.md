@@ -350,3 +350,43 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - A server restart no longer puts every agent's model back to the config default. Start-up recovery still syncs caps from config, but only fills the model when the stored one is missing or no longer on `models.allowed`. Found by the second-model review; a test now restarts after a model change.
 - Renames take a per-company lock, so two quick renames cannot both take the same name. The Roster's naming has the same gap and is left as it was.
 - The promotion offer key now counts moves down, so a rung lost by a miss can be offered again once earned back, as Chief already says. Agents never moved down keep the old key.
+
+## Phase 1.8: Starters (2026-11-29)
+
+### 61. Git is back, with a worktree per agent
+- The folder had no git since it moved to Laptop Beast. Michael said to set it up. The old history came from `nightshift-history.bundle` (58 commits, up to Phase 1.3). One snapshot commit on `main` holds everything built in the folder since: Phases 1.4 to 1.6, and the Gmail and Drive work as it stood, still in progress.
+- `origin` is Michael's GitHub repository. Nothing is pushed until he says so.
+- Worktrees live in `C:\projects\nightshift-worktrees\<name>`, outside the project. Each has its own packages (`npm ci`) and its own Postgres cluster (`npm run setup` takes the next free port), so a worker's migrations and test data never touch the main folder's database.
+- `.vscode/` stays out of git.
+- **Undo:** delete the `.git` folder. No working file was changed.
+
+### 62. Starters: premade pieces for common kinds of work
+- **Michael's direction:** Nightshift is custom and modular: you get what you need when you need it. Most owners need the same few things, so those are premade, called on when needed and changed to fit.
+- **What:** a catalog of starters in `config/starters`, one JSON file each. A starter is a kind of work (chasing money, a weekly update) plus the List, Routine or Note that fits it, starting points for the brief, and Chief's line for the offer. It sits on top of the three shapes in `docs/design-growing-pieces.md` and fixes that design's weak spot, a grown List that starts with the generic columns Who, Done, Note.
+- **Called "starter" in code** because "template" already means the company type (blank or High Signal). The owner never sees either word.
+- **Never a menu.** The catalog is not shown or browsed (Principle 2). A starter shows up when the log earns it, or when the owner asks Chief.
+- **Rules pick, the model labels** (Principle 4). The model labels the owner's work with a kind. A plain lookup from that kind to its starter decides what is offered.
+- **Copied, then the owner's.** Saying yes copies the starter into the company. Changing a starter file later never changes a piece someone already has; the file's `version` is recorded for that reason.
+- **A starter never carries a tool, an action, a switch or anything that runs.** The loader refuses every field it does not know, links, markup, formulas and any column kind beyond text, yes or no, date, number and pick one. A bad file stops the server at start with the file and field named.
+- **The first 14:** money owed, bills to pay, quotes, customer replies, lead follow-ups, complaints and reviews, regular update, social posts, hiring prep, welcome tasks, rota, meeting follow-ups, supplier orders, deadlines. Money owed, regular update and lead follow-ups carry all three shapes. The hiring list is owner only: no agent reads it.
+- **This list is a guess** at what most owners need. `loadmap.item_added` now records which starter the work matched, so the log will show which ones fit and which never come up.
+- **Built:** step 1 (the catalog and its loader) and step 2 (kinds of work use it, decision 63). **Not built:** the Note, the List, asking for a piece, the Routine. Nothing on screen changes yet.
+
+### 63. How kinds of work use the catalog
+- Chief's Load Map run is given the catalog's kinds of work that the company does not already have. The order of use is: a kind the company already has, then a catalog kind, then a new key. The company's own history comes first so its counts never split.
+- A key from the catalog always gets the catalog's label, whatever wording the model sent back.
+- `task_type` records `starter_key` and `starter_version` (migration 010). A kind made before the catalog under the same key keeps the label the company knows and is linked the next time it is used.
+- No two starters may share a word, so test mode's matching has one answer and whoever writes a starter has to pick words that tell it apart.
+- Test mode matches the owner's words against the starters' words (whole words, longest match wins). Real runs are labelled by the model, which reads the same words as hints.
+- **Gaps, left as they are:** an item the owner types into the Load Map by hand has no kind, so it goes to general drafting and counts toward no starter. The same holds for the day-one answer. A company that already has its own key for the same work (say `fee_reminder`) keeps counting under it and is not linked to a starter.
+
+### 64. Defaults for the open questions in the growing-pieces design
+Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growing-pieces.md` only matter from the Note onward, and nothing is built on them yet. Until he says otherwise the design's own recommendations stand:
+- 3: grown pieces share the one offer a day with the path.
+- 4: "Don't ask again" is for good, for that kind of work. Asking Chief still works.
+- 5: three of something earns a piece.
+- 6: agents may only propose changes to a List, at every rung.
+- 7: dropping a piece archives it. Nothing is deleted.
+- 8: softer names on screen for the Trust Ladder and the Keyring, later.
+- 9: dim outlines for the built-in path only. Grown pieces just appear.
+- 10: kids' names in a List stay on this machine. No first-names-only default yet. **This one is Michael's to confirm before the List is built.**

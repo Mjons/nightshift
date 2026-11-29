@@ -8,6 +8,7 @@ import path from 'node:path';
 import { decide, summarizeInput } from './gate.js';
 import { get_applicant } from './tools-db.js';
 import { ACTIONS } from './rungs.js';
+import { starterForText } from '../starters.js';
 
 const TAG = '[SIMULATED] ';
 
@@ -188,12 +189,18 @@ function snakeKey(s) {
 
 /**
  * Split the owner's text on sentence ends and on "and", up to 4 pieces (P1.3). Each piece becomes
- * one item. Applicant work maps to applicant_review when that type exists.
+ * one item. Applicant work maps to applicant_review when that type exists. A piece that uses one
+ * of a starter's words (input.starters, from the catalog) gets that starter's key and label, so
+ * test mode counts the same kind of work under one key the way a real run is told to.
  */
 export function draftLoadMap(input = {}) {
   const text = String(input.text || '').replace(/\s+/g, ' ').trim();
   const types = Array.isArray(input.task_types) ? input.task_types : [];
   const applicantType = types.find((t) => t && t.key === 'applicant_review');
+  const kinds = {
+    list: (Array.isArray(input.starters) ? input.starters : [])
+      .filter((s) => s && typeof s.key === 'string' && typeof s.label === 'string' && Array.isArray(s.words)),
+  };
   const pieces = text
     .split(/[.!?;\n]+|\band\b|,\s*then\b/i)
     .map((p) => p.replace(/^\s*(i|i've|i have|we|also|then)\s+/i, '').replace(/^[,\s]+|[,\s]+$/g, ''))
@@ -204,13 +211,23 @@ export function draftLoadMap(input = {}) {
     const keep = KEEP_WORDS.test(p);
     const words = p.toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter(Boolean);
     const useApplicant = applicantType && /applica|applicant|candidate/i.test(p);
+    const kind = useApplicant ? null : starterForText(p, kinds);
+    let type_key = snakeKey(words.slice(0, 3).join(' '));
+    let type_label = words.slice(0, 3).join(' ').slice(0, 60) || 'general work';
+    if (useApplicant) {
+      type_key = 'applicant_review';
+      type_label = String(applicantType.label || 'applicant reviews').slice(0, 60);
+    } else if (kind) {
+      type_key = kind.key;
+      type_label = kind.label.slice(0, 60);
+    }
     return {
       title,
       detail: `${TAG}From what you wrote: "${p.slice(0, 300)}"`,
       bucket: keep ? 'keep' : 'hand_off',
       reason: keep ? `${TAG}Money or relationships stay with you.` : `${TAG}Repeat work an agent could prepare.`,
-      type_key: useApplicant ? 'applicant_review' : snakeKey(words.slice(0, 3).join(' ')),
-      type_label: useApplicant ? String(applicantType.label || 'applicant reviews').slice(0, 60) : words.slice(0, 3).join(' ').slice(0, 60) || 'general work',
+      type_key,
+      type_label,
     };
   });
   return {

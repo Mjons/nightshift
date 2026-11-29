@@ -728,3 +728,84 @@ test('a question while the daily question is open is answered, and the daily que
   assert.equal((await events('owner.answered')).length, answersBefore + 1);
   assert.equal((await state()).day_question_open, false);
 });
+
+// ---- starters: common kinds of work from the catalog (config/starters) -------------------------
+
+test('starters: Chief is given the catalog, and the same work lands on one key with the catalog label', async () => {
+  mods.clock.setOffset(5 * DAY);
+  assert.equal(await mods.daily.askDailyQuestion(company), true);
+  // Two wordings of the same work, and the model's own labels for them, plus one thing the
+  // catalog does not cover.
+  fake.loadmap = () => ({
+    say: 'Three.',
+    items: [
+      { title: 'Chase parents for fees', detail: '', bucket: 'hand_off', reason: '', type_key: 'money_owed', type_label: 'Fee Chasing' },
+      { title: 'Collect spring camp fees', detail: '', bucket: 'hand_off', reason: '', type_key: 'Money Owed', type_label: 'camp fees' },
+      { title: 'Tidy the kit room', detail: '', bucket: 'hand_off', reason: '', type_key: 'kit_room', type_label: 'kit room' },
+    ],
+  });
+  const addedBefore = (await events('loadmap.item_added')).length;
+  assert.equal((await api('POST', '/api/chief/message', { text: 'I chased parents for fees and the spring camp money.' })).status, 202);
+  await settled();
+  fake.loadmap = null;
+
+  const job = jobsOf('chief_loadmap').at(-1);
+  const money = job.input.starters.find((s) => s.key === 'money_owed');
+  assert.deepEqual(Object.keys(money), ['key', 'label', 'about', 'words']);
+  assert.equal(money.label, 'payment reminder');
+  assert.ok(money.words.includes('fees'));
+  const have = new Set(job.input.task_types.map((t) => t.key));
+  assert.ok(job.input.starters.length >= 12);
+  assert.ok(job.input.starters.every((s) => !have.has(s.key)), 'a kind the company already has is not listed twice');
+
+  const { rows: items } = await q(
+    `select title, type_key, type_label from load_item where title = any($1) order by created_at`,
+    [['Chase parents for fees', 'Collect spring camp fees', 'Tidy the kit room']]);
+  assert.deepEqual(items, [
+    { title: 'Chase parents for fees', type_key: 'money_owed', type_label: 'payment reminder' },
+    { title: 'Collect spring camp fees', type_key: 'money_owed', type_label: 'payment reminder' },
+    { title: 'Tidy the kit room', type_key: 'kit_room', type_label: 'kit room' },
+  ]);
+  const added = (await events('loadmap.item_added')).slice(addedBefore);
+  assert.deepEqual(added.map((e) => e.details.starter ?? null), ['money_owed', 'money_owed', null]);
+});
+
+test('starters: a kind of work from the catalog records its starter, and an older kind is linked on next use', async () => {
+  const item = (await q(`select * from load_item where title = 'Chase parents for fees'`)).rows[0];
+  const r = await api('POST', `/api/loadmap/items/${item.id}/hand-off`);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const s = await waitFor(async () => { const st = await state(); return st.stage === 'brief_review' && st.brief.id === r.body.brief_id && st; }, 'brief_review');
+  const { rows: [tt] } = await q(
+    `select t.key, t.label, t.playbook, t.starter_key, t.starter_version from brief b join task_type t on t.id = b.task_type_id where b.id = $1`,
+    [r.body.brief_id]);
+  assert.deepEqual(tt, { key: 'money_owed', label: 'payment reminder', playbook: 'general-draft', starter_key: 'money_owed', starter_version: 1 });
+  assert.equal(jobsOf('chief_brief').at(-1).input.task.label, 'payment reminder');
+  assert.deepEqual((await api('POST', `/api/briefs/${s.brief.id}/confirm`)).body, { ok: true, tasks: 1 });
+  await settled();
+  assert.equal((await events('task.handed_off')).at(-1).details.type, 'money_owed');
+
+  // A kind the catalog does not cover has no starter.
+  const { rows: [plain] } = await q(`select starter_key, starter_version from task_type where key = 'member_follow_ups'`);
+  assert.deepEqual(plain, { starter_key: null, starter_version: null });
+
+  // A kind made before the catalog, under a key the catalog now has: it keeps the label the
+  // company already knows, and is linked to the starter the next time it is used. Once only.
+  await q(`insert into task_type (company_id, key, label, playbook) values ($1, 'quotes', 'price quotes', 'general-draft')`, [company.id]);
+  const linked = await mods.pool.tx((client) => mods.brief.ensureTaskType(client, company.id, 'quotes', 'anything'));
+  assert.equal(linked.label, 'price quotes');
+  assert.equal(linked.starter_key, 'quotes');
+  assert.equal(linked.starter_version, 1);
+  await q(`update task_type set starter_version = 7 where key = 'quotes'`);
+  const again = await mods.pool.tx((client) => mods.brief.ensureTaskType(client, company.id, 'quotes', 'anything'));
+  assert.equal(again.starter_version, 7, 'a linked kind is not touched again');
+
+  // Now that the company has these kinds, Chief sees them as its own task types, not as catalog entries.
+  mods.clock.setOffset(6 * DAY);
+  assert.equal(await mods.daily.askDailyQuestion(company), true);
+  assert.equal((await api('POST', '/api/chief/message', { text: 'More fees to chase.' })).status, 202);
+  await settled();
+  const job = jobsOf('chief_loadmap').at(-1);
+  assert.ok(job.input.task_types.some((t) => t.key === 'money_owed' && t.label === 'payment reminder'));
+  assert.ok(job.input.task_types.some((t) => t.key === 'quotes' && t.label === 'price quotes'));
+  assert.ok(!job.input.starters.some((x) => x.key === 'money_owed' || x.key === 'quotes'));
+});

@@ -11,6 +11,7 @@ import { track } from './background.js';
 import {
   lockChief, draftBrief, startItemBrief, ACTIVE_STATES, IN_PROGRESS_STATES, APPLICANT_TYPE, GENERAL_TYPE,
 } from './brief.js';
+import { starterKinds, starterFor } from '../starters.js';
 
 export const BUCKETS = Object.freeze(['keep', 'hand_off', 'undecided']);
 export const MAX_ITEMS = 8;
@@ -107,6 +108,10 @@ async function loadMapInput(company, text) {
     query(`select key, label from task_type where company_id = $1 and ($2 or key <> $3) order by created_at, key`,
       [company.id, isHighSignal(company), APPLICANT_TYPE]),
   ]);
+  // The common kinds of work from the catalog, minus the ones this company already has (those
+  // are in task_types, and the company's own kinds come first). Chief labels with these keys
+  // when the work fits, so the same work is counted under one key instead of several.
+  const have = new Set(types.map((t) => t.key));
   return {
     chief,
     input: {
@@ -116,6 +121,7 @@ async function loadMapInput(company, text) {
       text,
       existing,
       task_types: types,
+      starters: starterKinds().filter((s) => !have.has(s.key)),
     },
   };
 }
@@ -129,7 +135,10 @@ async function insertItems(client, { company, chief, items, sourceEventId }) {
   const added = [];
   for (const raw of items) {
     // Outside the High Signal sample there is no applicant review to hand work to.
-    const it = raw.type_key === APPLICANT_TYPE && !isHighSignal(company) ? { ...raw, type_key: null, type_label: null } : raw;
+    let it = raw.type_key === APPLICANT_TYPE && !isHighSignal(company) ? { ...raw, type_key: null, type_label: null } : raw;
+    // A key from the catalog always carries the catalog's label, whatever wording came back.
+    const starter = starterFor(it.type_key);
+    if (starter) it = { ...it, type_label: starter.label };
     const key = it.title.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -146,7 +155,12 @@ async function insertItems(client, { company, chief, items, sourceEventId }) {
     await logEvent({
       company_id: company.id, actor_type: 'agent', actor_id: chief.id,
       kind: 'loadmap.item_added', subject_type: 'load_item', subject_id: row.id,
-      details: { title: row.title, bucket: row.bucket, source: 'answer', ...(briefId ? { brief_id: briefId } : {}) },
+      details: {
+        title: row.title, bucket: row.bucket, source: 'answer',
+        ...(briefId ? { brief_id: briefId } : {}),
+        // Which starter the work matched, so the log can show how often the catalog fits.
+        ...(starter ? { starter: starter.key } : {}),
+      },
     }, client);
     added.push(row);
   }
