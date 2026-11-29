@@ -1,0 +1,33 @@
+{
+  "key": "bills_to_pay",
+  "version": 1,
+  "label": "bill",
+  "about": "Bills you have to pay: what is due, to whom and when. Agents list and remind. They never pay.",
+  "words": ["bill", "bills", "rent", "utilities", "subscription", "subscriptions", "pay suppliers"],
+  "brief": {
+    "goal": "List the bills that are due, with amounts and dates, so you can pay them.",
+    "done_looks_like": "One list, soonest first, with anything unclear marked [check].",
+    "limits": "Read and draft only. No agent pays, buys or cancels anything.",
+    "check_in": "When the list is ready.",
+    "access_needed": "The folder where you keep your bills."
+  },
+  "list": {
+    "name": "Bills",
+    "purpose": "What is due and what is paid",
+    "owner_only": false,
+    "say": "That's {count} times you've handed me bills. Want a list of what is due and what is paid?",
+    "columns": [
+      { "key": "who_to", "label": "Who to", "kind": "text" },
+      { "key": "amount", "label": "Amount", "kind": "number" },
+      { "key": "due", "label": "Due", "kind": "date" },
+      { "key": "paid", "label": "Paid", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "routine": {
+    "name": "Bills due",
+    "purpose": "List what is due in the next two weeks",
+    "every": "week",
+    "say": "You've handed me bills {count} weeks running. Want me to list what is due every week?"
+  }
+}

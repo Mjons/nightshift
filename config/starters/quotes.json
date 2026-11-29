@@ -1,0 +1,33 @@
+{
+  "key": "quotes",
+  "version": 1,
+  "label": "quote",
+  "about": "Writing quotes, estimates and proposals for customers, and keeping track of which were answered.",
+  "words": ["quote", "quotes", "estimate", "estimates", "proposal", "proposals", "bid", "bids"],
+  "brief": {
+    "goal": "Draft the quote from the details you gave, in your usual layout.",
+    "done_looks_like": "A quote ready for you to check the price and send yourself.",
+    "limits": "Draft only. Never set or change a price. Mark every figure you were not given with [check].",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Past quotes in your folder, if there are any."
+  },
+  "list": {
+    "name": "Quotes",
+    "purpose": "Which quotes are out and what came back",
+    "owner_only": false,
+    "say": "That's {count} quotes you've handed me. Want a list of which are out and what came back?",
+    "columns": [
+      { "key": "customer", "label": "Customer", "kind": "text" },
+      { "key": "what_for", "label": "For", "kind": "text" },
+      { "key": "amount", "label": "Amount", "kind": "number" },
+      { "key": "sent", "label": "Sent", "kind": "date" },
+      { "key": "answer", "label": "Answer", "kind": "pick_one", "options": ["Waiting", "Yes", "No"] },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "note": {
+    "name": "How I write quotes",
+    "purpose": "Your rules for quotes",
+    "say": "You've corrected {count} quotes. Want a short page of your rules that every quote follows?"
+  }
+}

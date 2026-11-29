@@ -8,10 +8,14 @@ import { settled } from './flow/background.js';
 import { closeStreams } from './sse.js';
 import { startTicker, stopTicker } from './guide/ticker.js';
 import { startupCheck } from './flow/claude.js';
+import { starters } from './starters.js';
 
 const HOST = '127.0.0.1';
 
 export async function start({ port = process.env.PORT || 4747 } = {}) {
+  // Read and check config/starters before anything else. A bad starter file stops the start
+  // here, with a message that names the file and the field.
+  starters();
   await recover();
   const server = http.createServer(createApp());
   await new Promise((resolve, reject) => {

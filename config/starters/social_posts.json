@@ -1,0 +1,37 @@
+{
+  "key": "social_posts",
+  "version": 1,
+  "label": "social post",
+  "about": "Posts for social media: ideas, captions and a plan for what goes out when.",
+  "words": ["social post", "social posts", "social media", "instagram", "facebook", "linkedin", "tiktok", "caption", "captions"],
+  "brief": {
+    "goal": "Draft the post in your voice.",
+    "done_looks_like": "Post text ready for you to publish yourself.",
+    "limits": "Draft only. Nothing is posted. No claims, prices or names you did not give.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Past posts in your folder, if there are any."
+  },
+  "list": {
+    "name": "Post ideas",
+    "purpose": "Ideas and what has gone out",
+    "owner_only": false,
+    "say": "That's {count} posts you've handed me. Want a list of ideas and what has gone out? I'd use it when I draft posts.",
+    "columns": [
+      { "key": "idea", "label": "Idea", "kind": "text" },
+      { "key": "where", "label": "Where", "kind": "text" },
+      { "key": "drafted", "label": "Drafted", "kind": "yes_no" },
+      { "key": "posted", "label": "Posted", "kind": "yes_no" }
+    ]
+  },
+  "routine": {
+    "name": "Social posts",
+    "purpose": "Draft this week's posts",
+    "every": "week",
+    "say": "You've handed me posts {count} weeks running. Want me to draft them every week?"
+  },
+  "note": {
+    "name": "How I write posts",
+    "purpose": "Your rules for posts",
+    "say": "You've corrected {count} posts. Want a short page of your rules that every post follows?"
+  }
+}

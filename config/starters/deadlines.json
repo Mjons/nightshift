@@ -1,0 +1,32 @@
+{
+  "key": "deadlines",
+  "version": 1,
+  "label": "deadline",
+  "about": "Dates you cannot miss: tax, insurance, licences, renewals and filings.",
+  "words": ["deadline", "deadlines", "tax return", "taxes", "insurance", "licence", "license", "renewal", "renewals", "filing"],
+  "brief": {
+    "goal": "List what is due, when, and what each one needs from you.",
+    "done_looks_like": "One list, soonest first, with what to prepare for each, ready for you to act on.",
+    "limits": "Read and draft only. No agent files, renews or pays anything. This is not legal or tax advice.",
+    "check_in": "When the list is ready.",
+    "access_needed": "Letters and notices in your folder."
+  },
+  "list": {
+    "name": "Deadlines",
+    "purpose": "What is due and when",
+    "owner_only": false,
+    "say": "That's {count} deadline tasks you've handed me. Want a list of what is due and when?",
+    "columns": [
+      { "key": "what", "label": "What", "kind": "text" },
+      { "key": "due", "label": "Due", "kind": "date" },
+      { "key": "done", "label": "Done", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "routine": {
+    "name": "Deadline check",
+    "purpose": "List what is due in the next 30 days",
+    "every": "month",
+    "say": "You've handed me deadlines {count} months running. Want me to list what is due every month?"
+  }
+}

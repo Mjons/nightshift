@@ -1,0 +1,38 @@
+{
+  "key": "money_owed",
+  "version": 1,
+  "label": "payment reminder",
+  "about": "Chasing money people owe you: unpaid fees, late invoices, reminders to pay.",
+  "words": ["owe", "owes", "owed", "unpaid", "overdue", "fees", "collect money", "payment reminder", "payment reminders", "late payment", "chase payment"],
+  "brief": {
+    "goal": "Draft a short, polite reminder for each person who still owes money.",
+    "done_looks_like": "One reminder per person, saying what it is for and how much, ready for you to send yourself.",
+    "limits": "Draft only. Nothing is sent. Never state an amount or a date that is not in what you were given.",
+    "check_in": "When the drafts are ready.",
+    "access_needed": "None."
+  },
+  "list": {
+    "name": "Payments",
+    "purpose": "Who has paid",
+    "owner_only": false,
+    "say": "That's {count} times you've handed me payment reminders. Want a list of who has paid? I'd use it when I draft the reminders.",
+    "columns": [
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "amount", "label": "Amount", "kind": "number" },
+      { "key": "due", "label": "Due", "kind": "date" },
+      { "key": "paid", "label": "Paid", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "routine": {
+    "name": "Payment reminders",
+    "purpose": "Draft reminders for whoever still owes",
+    "every": "week",
+    "say": "You've handed me payment reminders {count} weeks running. Want me to draft them every week?"
+  },
+  "note": {
+    "name": "How I want payment reminders",
+    "purpose": "Your rules for payment reminders",
+    "say": "You've corrected {count} payment reminders. Want a short page of your rules that every reminder follows?"
+  }
+}

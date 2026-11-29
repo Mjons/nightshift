@@ -1,0 +1,31 @@
+{
+  "key": "onboarding",
+  "version": 1,
+  "label": "welcome task",
+  "about": "Getting a new customer, member or team member set up: welcome notes, first steps, checklists.",
+  "words": ["onboarding", "onboard", "welcome note", "welcome email", "welcome pack", "new member", "new members", "new customer", "first day"],
+  "brief": {
+    "goal": "Draft the welcome note and the list of first steps for the new person.",
+    "done_looks_like": "A welcome note and a short checklist, ready for you to edit and send yourself.",
+    "limits": "Draft only. Nothing is sent. No promises about prices, dates or places that you did not give.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Your last welcome note, if there is one in your folder."
+  },
+  "list": {
+    "name": "Welcome steps",
+    "purpose": "What each new person needs and what is done",
+    "owner_only": false,
+    "say": "That's {count} welcome tasks you've handed me. Want a checklist of what each new person needs?",
+    "columns": [
+      { "key": "step", "label": "Step", "kind": "text" },
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "done", "label": "Done", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "note": {
+    "name": "How I welcome people",
+    "purpose": "Your rules for welcome notes",
+    "say": "You've corrected {count} welcome notes. Want a short page of your rules that every one follows?"
+  }
+}

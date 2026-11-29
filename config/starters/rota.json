@@ -1,0 +1,32 @@
+{
+  "key": "rota",
+  "version": 1,
+  "label": "rota",
+  "about": "Who does what and when: shifts, volunteers, a snack rota, cover when someone is away.",
+  "words": ["rota", "rotas", "shift", "shifts", "schedule", "schedules", "volunteers", "cover for"],
+  "brief": {
+    "goal": "Draft the rota from who is free and what needs cover.",
+    "done_looks_like": "A rota for the period, with every gap marked, ready for you to check and share yourself.",
+    "limits": "Draft only. Nobody is told anything. Never put someone on a slot they said they cannot do.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Who is free and when, in your folder or in your message."
+  },
+  "list": {
+    "name": "Rota",
+    "purpose": "Who is on and when",
+    "owner_only": false,
+    "say": "That's {count} rotas you've handed me. Want a list of who is on and when? I'd use it when I draft the next one.",
+    "columns": [
+      { "key": "date", "label": "Date", "kind": "date" },
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "what", "label": "What", "kind": "text" },
+      { "key": "confirmed", "label": "Confirmed", "kind": "yes_no" }
+    ]
+  },
+  "routine": {
+    "name": "Rota",
+    "purpose": "Draft the next rota",
+    "every": "week",
+    "say": "You've handed me the rota {count} weeks running. Want me to draft it every week?"
+  }
+}

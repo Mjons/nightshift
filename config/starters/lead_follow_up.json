@@ -1,0 +1,39 @@
+{
+  "key": "lead_follow_up",
+  "version": 1,
+  "label": "lead follow-up",
+  "about": "Following up with people who showed interest: new leads, enquiries that went quiet, next steps.",
+  "words": ["lead", "leads", "follow up", "follow ups", "followed up", "following up", "prospect", "prospects", "went quiet"],
+  "brief": {
+    "goal": "Draft a short follow-up for each lead, based on where things were left.",
+    "done_looks_like": "One message per lead, ready for you to send yourself.",
+    "limits": "Draft only. Nothing is sent. No promises about price, dates or places.",
+    "check_in": "When the drafts are ready.",
+    "access_needed": "Your notes on each lead."
+  },
+  "list": {
+    "name": "Leads",
+    "purpose": "Who is interested and what happens next",
+    "owner_only": false,
+    "say": "That's {count} lead follow-ups you've handed me. Want a list of who is interested and what happens next? I'd use it when I draft follow-ups.",
+    "columns": [
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "from", "label": "Where from", "kind": "text" },
+      { "key": "last_contact", "label": "Last contact", "kind": "date" },
+      { "key": "next_step", "label": "Next step", "kind": "text" },
+      { "key": "status", "label": "Status", "kind": "pick_one", "options": ["New", "Talking", "Won", "Lost"] },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "routine": {
+    "name": "Lead follow-ups",
+    "purpose": "Draft follow-ups for leads that went quiet",
+    "every": "week",
+    "say": "You've handed me lead follow-ups {count} weeks running. Want me to draft them every week?"
+  },
+  "note": {
+    "name": "How I follow up",
+    "purpose": "Your rules for follow-ups",
+    "say": "You've corrected {count} follow-ups. Want a short page of your rules that every follow-up follows?"
+  }
+}

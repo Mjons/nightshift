@@ -1,0 +1,27 @@
+{
+  "key": "supplier_orders",
+  "version": 1,
+  "label": "supplier order",
+  "about": "Ordering from suppliers: what to order, what is on its way and what has arrived. Agents never order or buy.",
+  "words": ["supplier", "suppliers", "order stock", "ordered stock", "reorder", "stock", "delivery", "deliveries"],
+  "brief": {
+    "goal": "Draft the order list from what is running low and what you usually buy.",
+    "done_looks_like": "One list per supplier, ready for you to check and place yourself.",
+    "limits": "Draft only. No agent orders, buys or pays for anything. Mark every amount you were not given with [check].",
+    "check_in": "When the list is ready.",
+    "access_needed": "Past orders or a stock list in your folder."
+  },
+  "list": {
+    "name": "Orders",
+    "purpose": "What is ordered and what has arrived",
+    "owner_only": false,
+    "say": "That's {count} supplier orders you've handed me. Want a list of what is ordered and what has arrived?",
+    "columns": [
+      { "key": "supplier", "label": "Supplier", "kind": "text" },
+      { "key": "what", "label": "What", "kind": "text" },
+      { "key": "ordered", "label": "Ordered", "kind": "date" },
+      { "key": "arrived", "label": "Arrived", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  }
+}

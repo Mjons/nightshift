@@ -1,0 +1,29 @@
+{
+  "key": "customer_replies",
+  "version": 1,
+  "label": "customer reply",
+  "about": "Answering questions from customers, members or parents: email replies and the questions that keep coming.",
+  "words": ["customer question", "customer questions", "customer emails", "enquiry", "enquiries", "inquiry", "inquiries", "member questions", "parent questions", "answered emails"],
+  "brief": {
+    "goal": "Draft a reply to each question, in your voice.",
+    "done_looks_like": "One reply per question, ready for you to read and send yourself.",
+    "limits": "Draft only. Nothing is sent. No promises about prices, refunds or dates. Put those under questions.",
+    "check_in": "When the replies are ready.",
+    "access_needed": "None."
+  },
+  "list": {
+    "name": "Common questions",
+    "purpose": "Questions that keep coming, with your answer",
+    "owner_only": false,
+    "say": "That's {count} times you've handed me customer replies. Want a list of the questions that keep coming, with your answers? I'd use it when I draft replies.",
+    "columns": [
+      { "key": "question", "label": "Question", "kind": "text" },
+      { "key": "answer", "label": "Your answer", "kind": "text" }
+    ]
+  },
+  "note": {
+    "name": "How I answer customers",
+    "purpose": "Your rules for replies",
+    "say": "You've corrected {count} replies. Want a short page of your rules that every reply follows?"
+  }
+}

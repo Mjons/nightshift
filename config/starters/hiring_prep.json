@@ -1,0 +1,31 @@
+{
+  "key": "hiring_prep",
+  "version": 1,
+  "label": "hiring prep",
+  "about": "Getting ready to hire: job ads, interview questions, a plan for the first week. Agents never judge a candidate.",
+  "words": ["job ad", "job ads", "job advert", "job description", "interview questions", "hiring", "recruiting", "vacancy"],
+  "brief": {
+    "goal": "Draft the job ad or the interview questions from the role you described.",
+    "done_looks_like": "A draft ready for you to edit and use yourself.",
+    "limits": "Draft only. Nothing is posted or sent. Never rate, rank, accept or reject a person. A person decides.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "None."
+  },
+  "list": {
+    "name": "Candidates",
+    "purpose": "Who applied and where each one stands",
+    "owner_only": true,
+    "say": "That's {count} hiring tasks you've handed me. Want a list of candidates and where each one stands? Only you see it. No agent reads it.",
+    "columns": [
+      { "key": "name", "label": "Name", "kind": "text" },
+      { "key": "role", "label": "Role", "kind": "text" },
+      { "key": "stage", "label": "Stage", "kind": "pick_one", "options": ["Applied", "Interview", "Offer", "Closed"] },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "note": {
+    "name": "How I write job ads",
+    "purpose": "Your rules for job ads and interview questions",
+    "say": "You've corrected {count} hiring drafts. Want a short page of your rules that every one follows?"
+  }
+}

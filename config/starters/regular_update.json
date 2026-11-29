@@ -1,0 +1,36 @@
+{
+  "key": "regular_update",
+  "version": 1,
+  "label": "regular update",
+  "about": "A regular update to the same group: a weekly newsletter, a parent update, a team or investor update.",
+  "words": ["newsletter", "newsletters", "weekly update", "monthly update", "parent update", "team update", "investor update", "weekly email"],
+  "brief": {
+    "goal": "Draft this period's update from what happened and what is coming up.",
+    "done_looks_like": "One update in your usual shape, ready for you to edit and send yourself.",
+    "limits": "Draft only. Nothing is sent. Use only facts from what you were given and mark every gap with [check].",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Past updates in your folder, if there are any."
+  },
+  "list": {
+    "name": "Update topics",
+    "purpose": "Things to mention next time",
+    "owner_only": false,
+    "say": "That's {count} updates you've handed me. Want a list of things to mention next time? I'd use it when I draft the update.",
+    "columns": [
+      { "key": "topic", "label": "Topic", "kind": "text" },
+      { "key": "used", "label": "Used", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "routine": {
+    "name": "Regular update",
+    "purpose": "Draft the update on a schedule",
+    "every": "week",
+    "say": "You've handed me the update {count} weeks running. Want me to draft it every week?"
+  },
+  "note": {
+    "name": "How I write updates",
+    "purpose": "Your rules for updates",
+    "say": "You've corrected {count} updates. Want a short page of your rules that every update follows?"
+  }
+}

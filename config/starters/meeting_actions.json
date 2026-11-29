@@ -1,0 +1,31 @@
+{
+  "key": "meeting_actions",
+  "version": 1,
+  "label": "meeting follow-up",
+  "about": "Before and after meetings: agendas, notes, and a list of who does what by when.",
+  "words": ["meeting", "meetings", "agenda", "agendas", "minutes", "action items", "meeting notes"],
+  "brief": {
+    "goal": "Draft the agenda, or turn your notes into a short summary with who does what by when.",
+    "done_looks_like": "One page, ready for you to check and share yourself.",
+    "limits": "Draft only. Nothing is sent. Never add a decision or a date that is not in your notes.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "Your notes from the meeting."
+  },
+  "list": {
+    "name": "Actions",
+    "purpose": "Who does what by when",
+    "owner_only": false,
+    "say": "That's {count} meeting follow-ups you've handed me. Want a list of who does what by when?",
+    "columns": [
+      { "key": "action", "label": "Action", "kind": "text" },
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "due", "label": "Due", "kind": "date" },
+      { "key": "done", "label": "Done", "kind": "yes_no" }
+    ]
+  },
+  "note": {
+    "name": "How I want meeting notes",
+    "purpose": "Your rules for agendas and meeting notes",
+    "say": "You've corrected {count} meeting drafts. Want a short page of your rules that every one follows?"
+  }
+}

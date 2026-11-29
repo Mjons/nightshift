@@ -1,0 +1,32 @@
+{
+  "key": "complaints_reviews",
+  "version": 1,
+  "label": "complaint reply",
+  "about": "Replying to complaints and to public reviews, good or bad.",
+  "words": ["complaint", "complaints", "complained", "bad review", "online review", "online reviews", "unhappy customer"],
+  "brief": {
+    "goal": "Draft a calm reply to the complaint or review.",
+    "done_looks_like": "A reply that answers what was raised, ready for you to change and send yourself.",
+    "limits": "Draft only. Nothing is sent or posted. No offers of money, refunds or free things. Put those under questions.",
+    "check_in": "When the draft is ready.",
+    "access_needed": "None."
+  },
+  "list": {
+    "name": "Complaints",
+    "purpose": "What was raised and whether it was answered",
+    "owner_only": false,
+    "say": "That's {count} complaint replies you've handed me. Want a list of what was raised and whether it was answered?",
+    "columns": [
+      { "key": "who", "label": "Who", "kind": "text" },
+      { "key": "about", "label": "About", "kind": "text" },
+      { "key": "date", "label": "Date", "kind": "date" },
+      { "key": "answered", "label": "Answered", "kind": "yes_no" },
+      { "key": "note", "label": "Note", "kind": "text" }
+    ]
+  },
+  "note": {
+    "name": "How I answer complaints",
+    "purpose": "Your rules for complaint replies",
+    "say": "You've corrected {count} complaint replies. Want a short page of your rules that every reply follows?"
+  }
+}
