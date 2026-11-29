@@ -410,16 +410,23 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - `test/helpers/testdb.js` blanks `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, so tests never pick up the owner's real Google client from `.env`. Without that, the Drafts tests failed once the values were set (a Google offer took the day's one offer). `test/google.test.js` sets its own fake client.
 - The dev mock has `MOCK_GOOGLE=off|offer|on|connected|reconnect` and a fake Google consent page. Its callback, like the server's, needs no sign-in.
 
+### 70. Review fixes for the Google connection
+- Only `invalid_grant` on a refresh wipes the stored sign-in and asks for a reconnect. Any other refusal (a bad request, a changed client secret) keeps the connection and says Google could not be reached, so fixing the setup does not cost a reconnect.
+- After Disconnect, the header offers Connect Google again (it only did before the first connect).
+- When a different Google account replaces the connected one, `connection.connected` carries `replaced_email`.
+- The sign-in callback answers with `Cache-Control: no-store`.
+- Left as found by the review: the no-send test is a text scan, so it guards against an obvious send call, not a hidden one; there is no send path today. An access token fetched while a disconnect runs can stay in memory unused until the server restarts.
+
 ## Phase 1.8: Starters (2026-11-29)
 
-### 70. Git is back, with a worktree per agent
+### 71. Git is back, with a worktree per agent
 - The folder had no git since it moved to Laptop Beast. Michael said to set it up. The old history came from `nightshift-history.bundle` (58 commits, up to Phase 1.3). One snapshot commit on `main` holds everything built in the folder since: Phases 1.4 to 1.6, and the Gmail and Drive work as it stood, still in progress. A second commit holds that work finished (decisions 61 to 69).
 - `origin` is Michael's GitHub repository. Nothing is pushed until he says so.
 - Worktrees live in `C:\projects\nightshift-worktrees\<name>`, outside the project. Each has its own packages (`npm ci`) and its own Postgres cluster (`npm run setup` takes the next free port), so a worker's migrations and test data never touch the main folder's database.
 - `.vscode/` stays out of git.
 - **Undo:** delete the `.git` folder. No working file was changed.
 
-### 71. Starters: premade pieces for common kinds of work
+### 72. Starters: premade pieces for common kinds of work
 - **Michael's direction:** Nightshift is custom and modular: you get what you need when you need it. Most owners need the same few things, so those are premade, called on when needed and changed to fit.
 - **What:** a catalog of starters in `config/starters`, one JSON file each. A starter is a kind of work (chasing money, a weekly update) plus the List, Routine or Note that fits it, starting points for the brief, and Chief's line for the offer. It sits on top of the three shapes in `docs/design-growing-pieces.md` and fixes that design's weak spot, a grown List that starts with the generic columns Who, Done, Note.
 - **Called "starter" in code** because "template" already means the company type (blank or High Signal). The owner never sees either word.
@@ -429,9 +436,9 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **A starter never carries a tool, an action, a switch or anything that runs.** The loader refuses every field it does not know, links, markup, formulas and any column kind beyond text, yes or no, date, number and pick one. A bad file stops the server at start with the file and field named.
 - **The first 14:** money owed, bills to pay, quotes, customer replies, lead follow-ups, complaints and reviews, regular update, social posts, hiring prep, welcome tasks, rota, meeting follow-ups, supplier orders, deadlines. Money owed, regular update and lead follow-ups carry all three shapes. The hiring list is owner only: no agent reads it.
 - **This list is a guess** at what most owners need. `loadmap.item_added` now records which starter the work matched, so the log will show which ones fit and which never come up.
-- **Built:** step 1 (the catalog and its loader) and step 2 (kinds of work use it, decision 72). **Not built:** the Note, the List, asking for a piece, the Routine. Nothing on screen changes yet.
+- **Built:** step 1 (the catalog and its loader) and step 2 (kinds of work use it, decision 73). **Not built:** the Note, the List, asking for a piece, the Routine. Nothing on screen changes yet.
 
-### 72. How kinds of work use the catalog
+### 73. How kinds of work use the catalog
 - Chief's Load Map run is given the catalog's kinds of work that the company does not already have. The order of use is: a kind the company already has, then a catalog kind, then a new key. The company's own history comes first so its counts never split.
 - A key from the catalog always gets a fixed label, whatever wording the model sent back: the company's own label for that kind when it already has one, else the catalog's. So a Load Map item and its kind of work never disagree.
 - `task_type` records `starter_key` and `starter_version` (migration 010). A kind made before the catalog under the same key keeps the label the company knows and is linked the next time it is used.
@@ -441,7 +448,7 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 - **Gaps, left as they are:** an item the owner types into the Load Map by hand has no kind, so it goes to general drafting and counts toward no starter. The same holds for the day-one answer. A company that already has its own key for the same work (say `fee_reminder`) keeps counting under it and is not linked to a starter.
 - **Review (Sonnet 5.5, its own worktree):** PASS on both steps, in test mode. Fixed from it: the broad words above, the label rule above, and the link check, which now refuses any scheme ("javascript:", "ftp:"), "//", markdown links, HTML entities and anything shaped like a domain. Square brackets stay allowed for the "[check]" marker. Not checked by anyone yet: the real model's labelling, and Linux.
 
-### 73. Defaults for the open questions in the growing-pieces design
+### 74. Defaults for the open questions in the growing-pieces design
 Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growing-pieces.md` only matter from the Note onward, and nothing is built on them yet. Until he says otherwise the design's own recommendations stand:
 - 3: grown pieces share the one offer a day with the path.
 - 4: "Don't ask again" is for good, for that kind of work. Asking Chief still works.

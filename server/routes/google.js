@@ -25,6 +25,7 @@ export function googleCallbackRouter() {
     const reason = r.ok ? 'connected' : CALLBACK_REASONS.includes(r.reason) ? r.reason : 'failed';
     // The code stays out of any Referer the app's own page might send.
     res.set('Referrer-Policy', 'no-referrer');
+    res.set('Cache-Control', 'no-store');
     res.redirect(303, `/?google=${reason}`);
   });
   return router;

@@ -808,7 +808,7 @@ Session and `X-Nightshift` on writes, every query by the session's company, exce
 
 # Starters (Phase 1.8)
 
-Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 71 and 72. This phase ships the catalog and the labelling. It ships no piece, no offer and nothing on screen.
+Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 72 and 73. This phase ships the catalog and the labelling. It ships no piece, no offer and nothing on screen.
 
 ## T.0 What a starter is
 A premade piece for one common kind of work. Data only. The owner never sees the word and never browses the catalog. `config/starters/*.json` and `server/starters.js` are lead files.
