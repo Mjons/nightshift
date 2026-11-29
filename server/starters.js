@@ -39,7 +39,10 @@ export class StarterError extends Error {
 
 // Starter text is shown to the owner and passed to agents as data. Nothing in it may look like
 // markup, a link, a formula or a placeholder, and people read it, so no em or en dashes either.
-const UNSAFE = /[<>`{}\u0000-\u001F\u007F–—]|https?:|www\./i;
+// Links of any kind count: a scheme ("javascript:", "ftp:"), "//", a markdown link "](", or
+// anything shaped like a domain ("example.com"). "e.g." and "3.5" still pass.
+// Square brackets alone are fine: "[check]" is the marker drafts use for anything unverified.
+const UNSAFE = /[<>`{}\u0000-\u001F\u007F–—]|\]\(|\b[a-z][a-z0-9+.-]*:(?!\s|$)|\/\/|&[a-z#0-9]+;|\b[a-z0-9-]+\.(?:[a-z]{2,})\b|www\./i;
 const FORMULA_START = /^[=+\-@]/;
 
 const plain = (min, max) => z.string().min(min).max(max)

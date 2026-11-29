@@ -3,7 +3,7 @@
   "version": 1,
   "label": "supplier order",
   "about": "Ordering from suppliers: what to order, what is on its way and what has arrived. Agents never order or buy.",
-  "words": ["supplier", "suppliers", "order stock", "ordered stock", "reorder", "stock", "delivery", "deliveries"],
+  "words": ["supplier", "suppliers", "order stock", "ordered stock", "reorder", "restock", "restocked", "purchase order"],
   "brief": {
     "goal": "Draft the order list from what is running low and what you usually buy.",
     "done_looks_like": "One list per supplier, ready for you to check and place yourself.",

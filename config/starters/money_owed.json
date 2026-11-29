@@ -3,7 +3,7 @@
   "version": 1,
   "label": "payment reminder",
   "about": "Chasing money people owe you: unpaid fees, late invoices, reminders to pay.",
-  "words": ["owe", "owes", "owed", "unpaid", "overdue", "fees", "collect money", "payment reminder", "payment reminders", "late payment", "chase payment"],
+  "words": ["unpaid", "overdue", "owes", "still owe", "collect money", "late payment", "payment reminder", "payment reminders", "chase payment", "for fees", "fees for"],
   "brief": {
     "goal": "Draft a short, polite reminder for each person who still owes money.",
     "done_looks_like": "One reminder per person, saying what it is for and how much, ready for you to send yourself.",

@@ -3,7 +3,7 @@
   "version": 1,
   "label": "rota",
   "about": "Who does what and when: shifts, volunteers, a snack rota, cover when someone is away.",
-  "words": ["rota", "rotas", "shift", "shifts", "schedule", "schedules", "volunteers", "cover for"],
+  "words": ["rota", "rotas", "shifts", "shift rota", "staff schedule", "work schedule", "volunteer schedule", "volunteers", "cover for"],
   "brief": {
     "goal": "Draft the rota from who is free and what needs cover.",
     "done_looks_like": "A rota for the period, with every gap marked, ready for you to check and share yourself.",

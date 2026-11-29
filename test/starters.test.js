@@ -125,6 +125,18 @@ test('starterForText: the same kind of work lands on the same starter', () => {
   assert.equal(starterForText('called two suppliers')?.key, 'supplier_orders');
 });
 
+test('starterForText: ordinary work with a common word in it matches nothing', () => {
+  // From the review: each of these used to land on a starter because of one broad word.
+  for (const t of [
+    'Paid the referee fees', 'Schedule a dentist appointment', 'Took stock of the equipment',
+    'Lead the Saturday practice', 'Moved the meeting room chairs', 'Fixed the roof, bid goodbye to the old coach',
+    'Estimate how many kids will come', 'Cleaned up after delivery of the new hoops', 'Rent a van for the trip',
+    'Shift the boxes', 'First day of camp', 'Hiring a hall for the party',
+  ]) {
+    assert.equal(starterForText(t), null, t);
+  }
+});
+
 // ---- one starter ---------------------------------------------------------------------------------
 
 test('parseStarter accepts a good starter and freezes it', () => {
@@ -146,6 +158,15 @@ test('parseStarter refuses anything that is not plain data about a piece', () =>
   // Text that could run, link or pass as markup.
   refuses((s) => { s.list.name = '=SUM(A1)'; }, /cannot start with/);
   refuses((s) => { s.about = 'See https://example.com for the rules of this.'; });
+  // Every kind of link, not just http (from the review).
+  for (const link of ['javascript:alert(1) in here', 'See example.com for more', 'ftp://x.y/z is the place',
+    'A [click](//evil.org) link', 'Tom &amp; Jerry snacks here', 'mailto:me now please here']) {
+    refuses((s) => { s.about = link; }, /not allowed/);
+  }
+  // Ordinary text still passes, including the [check] marker drafts use.
+  for (const ok of ['Snacks, e.g. fruit, cost 3.5 each.', 'Note: snacks come first here.', 'Mark gaps with [check] please.']) {
+    assert.equal(parseStarter({ ...good(), about: ok }, { file: 'snack_rota.json' }).about, ok);
+  }
   refuses((s) => { s.list.purpose = 'Who <b>paid</b>'; });
   refuses((s) => { s.brief.goal = 'Draft it {now}.'; });
   refuses((s) => { s.list.say = 'Want a list for {agent}? I would use it.'; }, /only placeholder is \{count\}/);

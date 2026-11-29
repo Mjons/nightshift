@@ -3,7 +3,7 @@
   "version": 1,
   "label": "hiring prep",
   "about": "Getting ready to hire: job ads, interview questions, a plan for the first week. Agents never judge a candidate.",
-  "words": ["job ad", "job ads", "job advert", "job description", "interview questions", "hiring", "recruiting", "vacancy"],
+  "words": ["job ad", "job ads", "job advert", "job description", "interview questions", "recruiting", "vacancy", "vacancies"],
   "brief": {
     "goal": "Draft the job ad or the interview questions from the role you described.",
     "done_looks_like": "A draft ready for you to edit and use yourself.",

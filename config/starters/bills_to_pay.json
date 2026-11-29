@@ -3,7 +3,7 @@
   "version": 1,
   "label": "bill",
   "about": "Bills you have to pay: what is due, to whom and when. Agents list and remind. They never pay.",
-  "words": ["bill", "bills", "rent", "utilities", "subscription", "subscriptions", "pay suppliers"],
+  "words": ["bills", "the rent", "paid rent", "utilities", "utility bill", "subscriptions", "pay suppliers", "paid suppliers"],
   "brief": {
     "goal": "List the bills that are due, with amounts and dates, so you can pay them.",
     "done_looks_like": "One list, soonest first, with anything unclear marked [check].",

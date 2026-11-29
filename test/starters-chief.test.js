@@ -27,7 +27,7 @@ test('chief_loadmap prompt lists the common kinds of work and says when to use t
   assert.match(p.systemPrompt, /Use a key from "Task types that exist" when one fits\. Otherwise use a key from "Common kinds of work" when one fits\. Only when neither fits, make a new short one\./);
   assert.match(p.systemPrompt, /The same kind of work always gets the same key/);
   assert.match(p.prompt, /Task types that exist:\n- general: General drafting\n\nCommon kinds of work:\n- /);
-  assert.match(p.prompt, /- money_owed: payment reminder\. Chasing money people owe you: unpaid fees, late invoices, reminders to pay\. Often said as: owe, owes, owed, unpaid, overdue, fees\./);
+  assert.match(p.prompt, /- money_owed: payment reminder\. Chasing money people owe you: unpaid fees, late invoices, reminders to pay\. Often said as: unpaid, overdue, owes, still owe, collect money, late payment\./);
   for (const k of starterKinds()) assert.ok(p.prompt.includes(`- ${k.key}: ${k.label}. `), k.key);
   // The owner's text still comes after, as data, exactly once.
   assert.ok(p.prompt.indexOf('Common kinds of work:') < p.prompt.indexOf('<owner_text>'));

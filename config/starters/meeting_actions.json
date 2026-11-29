@@ -3,7 +3,7 @@
   "version": 1,
   "label": "meeting follow-up",
   "about": "Before and after meetings: agendas, notes, and a list of who does what by when.",
-  "words": ["meeting", "meetings", "agenda", "agendas", "minutes", "action items", "meeting notes"],
+  "words": ["agenda", "agendas", "meeting notes", "meeting minutes", "took minutes", "action items"],
   "brief": {
     "goal": "Draft the agenda, or turn your notes into a short summary with who does what by when.",
     "done_looks_like": "One page, ready for you to check and share yourself.",

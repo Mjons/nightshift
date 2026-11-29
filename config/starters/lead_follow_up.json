@@ -3,7 +3,7 @@
   "version": 1,
   "label": "lead follow-up",
   "about": "Following up with people who showed interest: new leads, enquiries that went quiet, next steps.",
-  "words": ["lead", "leads", "follow up", "follow ups", "followed up", "following up", "prospect", "prospects", "went quiet"],
+  "words": ["new lead", "new leads", "leads", "follow up", "follow ups", "followed up", "following up", "prospect", "prospects", "went quiet"],
   "brief": {
     "goal": "Draft a short follow-up for each lead, based on where things were left.",
     "done_looks_like": "One message per lead, ready for you to send yourself.",

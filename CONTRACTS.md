@@ -819,7 +819,7 @@ A premade piece for one common kind of work. Data only. The owner never sees the
   version: 1,                     // raise it when the file changes
   label: 'payment reminder',      // lower case, singular; read as "6 payment reminder tasks"
   about: 'one line for Chief: what this kind of work covers',
-  words: ['owe', 'unpaid', 'fees'],  // 1 to 12 plain words or short phrases owners use for it
+  words: ['unpaid', 'overdue', 'still owe'],  // 1 to 12 phrases that only mean this work; no single common words
   brief: { goal, done_looks_like, limits, check_in, access_needed },
   list: { name, purpose, owner_only, say, columns: [{ key, label, kind, options? }] },
   routine: { name, purpose, every: 'day' | 'week' | 'month', say },
@@ -829,7 +829,7 @@ A premade piece for one common kind of work. Data only. The owner never sees the
 - Column `kind`: `text`, `yes_no`, `date`, `number`, `pick_one` (with `options`, 2 to 8). At most 6 columns.
 - `owner_only: true` means no agent is ever given the list's rows.
 - `say` is Chief's line for the offer. Its only placeholder is `{count}`.
-- Refused: any other field, `<`, `>`, backticks, braces, links, em or en dashes, text that starts with `=`, `+`, `-` or `@`, an exclamation mark in `say`, the keys `general` and `applicant_review`.
+- Refused: any other field, `<`, `>`, backticks, braces, links of any kind (a scheme such as `javascript:`, `//`, `](`, an HTML entity, anything shaped like a domain), em or en dashes, text that starts with `=`, `+`, `-` or `@`, an exclamation mark in `say`, the keys `general` and `applicant_review`.
 - Across files: at most 30 starters, no shared label, no shared word (hyphens and spaces count as the same).
 
 ## T.2 `server/starters.js`
@@ -845,7 +845,7 @@ parseStarter(raw, { file })  loadStarters(dir)  _setStarters(catalog)   // for t
 ## T.3 Chief's Load Map run
 - `chief_loadmap` input gains `starters: [{ key, label, about, words }]`: the catalog minus every key already in `task_types`.
 - The prompt lists them under "Common kinds of work", after "Task types that exist". Rule for `type_key`: an existing task type when one fits, else a common kind when one fits, else a new short key.
-- The server sets `type_label` to the starter's label for any item whose `type_key` is a starter key.
+- For any item whose `type_key` is a starter key, the server sets `type_label` to the company's own label for that kind when it has one, else the starter's label.
 - `loadmap.item_added` details gain `starter: '<key>'` when the item matched one.
 - Simulated `chief_loadmap`: a piece of the owner's text that uses a starter's word gets that starter's key and label. Applicant work in the High Signal sample still goes to `applicant_review` first.
 

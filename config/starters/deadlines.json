@@ -3,7 +3,7 @@
   "version": 1,
   "label": "deadline",
   "about": "Dates you cannot miss: tax, insurance, licences, renewals and filings.",
-  "words": ["deadline", "deadlines", "tax return", "taxes", "insurance", "licence", "license", "renewal", "renewals", "filing"],
+  "words": ["deadline", "deadlines", "tax return", "tax filing", "taxes", "insurance", "licence", "license", "renewal", "renewals"],
   "brief": {
     "goal": "List what is due, when, and what each one needs from you.",
     "done_looks_like": "One list, soonest first, with what to prepare for each, ready for you to act on.",

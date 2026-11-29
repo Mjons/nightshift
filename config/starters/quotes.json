@@ -3,7 +3,7 @@
   "version": 1,
   "label": "quote",
   "about": "Writing quotes, estimates and proposals for customers, and keeping track of which were answered.",
-  "words": ["quote", "quotes", "estimate", "estimates", "proposal", "proposals", "bid", "bids"],
+  "words": ["quote", "quotes", "quoted", "estimates", "proposal", "proposals", "tender"],
   "brief": {
     "goal": "Draft the quote from the details you gave, in your usual layout.",
     "done_looks_like": "A quote ready for you to check the price and send yourself.",

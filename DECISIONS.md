@@ -433,11 +433,13 @@ Choices the handoff file did not cover, or where the build departs from it. Newe
 
 ### 72. How kinds of work use the catalog
 - Chief's Load Map run is given the catalog's kinds of work that the company does not already have. The order of use is: a kind the company already has, then a catalog kind, then a new key. The company's own history comes first so its counts never split.
-- A key from the catalog always gets the catalog's label, whatever wording the model sent back.
+- A key from the catalog always gets a fixed label, whatever wording the model sent back: the company's own label for that kind when it already has one, else the catalog's. So a Load Map item and its kind of work never disagree.
 - `task_type` records `starter_key` and `starter_version` (migration 010). A kind made before the catalog under the same key keeps the label the company knows and is linked the next time it is used.
 - No two starters may share a word, so test mode's matching has one answer and whoever writes a starter has to pick words that tell it apart.
+- Words are phrases that only mean that work ("unpaid", "order stock", "new lead"), not single common words. The review found "fees", "stock", "lead", "schedule", "meeting", "bid", "estimate", "delivery", "shift", "rent", "bill" and "hiring" pulled ordinary work into a starter ("Paid the referee fees" became a payment reminder). A test keeps those examples out.
 - Test mode matches the owner's words against the starters' words (whole words, longest match wins). Real runs are labelled by the model, which reads the same words as hints.
 - **Gaps, left as they are:** an item the owner types into the Load Map by hand has no kind, so it goes to general drafting and counts toward no starter. The same holds for the day-one answer. A company that already has its own key for the same work (say `fee_reminder`) keeps counting under it and is not linked to a starter.
+- **Review (Sonnet 5.5, its own worktree):** PASS on both steps, in test mode. Fixed from it: the broad words above, the label rule above, and the link check, which now refuses any scheme ("javascript:", "ftp:"), "//", markdown links, HTML entities and anything shaped like a domain. Square brackets stay allowed for the "[check]" marker. Not checked by anyone yet: the real model's labelling, and Linux.
 
 ### 73. Defaults for the open questions in the growing-pieces design
 Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growing-pieces.md` only matter from the Note onward, and nothing is built on them yet. Until he says otherwise the design's own recommendations stand:

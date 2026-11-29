@@ -131,14 +131,19 @@ async function insertItems(client, { company, chief, items, sourceEventId }) {
   const { rows: have } = await client.query(
     'select lower(title) as t from load_item where company_id = $1', [company.id]);
   const seen = new Set(have.map((r) => r.t));
+  // The company's own label for a kind of work wins, so a Load Map item and its kind of work never
+  // disagree (ensureTaskType keeps an existing label too).
+  const { rows: kinds } = await client.query('select key, label from task_type where company_id = $1', [company.id]);
+  const ownLabel = new Map(kinds.map((k) => [k.key, k.label]));
   const base = now().getTime();
   const added = [];
   for (const raw of items) {
     // Outside the High Signal sample there is no applicant review to hand work to.
     let it = raw.type_key === APPLICANT_TYPE && !isHighSignal(company) ? { ...raw, type_key: null, type_label: null } : raw;
-    // A key from the catalog always carries the catalog's label, whatever wording came back.
+    // A catalog key carries a fixed label, whatever wording came back: the company's own label for
+    // that kind when it has one, else the catalog's.
     const starter = starterFor(it.type_key);
-    if (starter) it = { ...it, type_label: starter.label };
+    if (starter) it = { ...it, type_label: ownLabel.get(it.type_key) || starter.label };
     const key = it.title.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);

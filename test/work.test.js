@@ -753,7 +753,7 @@ test('starters: Chief is given the catalog, and the same work lands on one key w
   const money = job.input.starters.find((s) => s.key === 'money_owed');
   assert.deepEqual(Object.keys(money), ['key', 'label', 'about', 'words']);
   assert.equal(money.label, 'payment reminder');
-  assert.ok(money.words.includes('fees'));
+  assert.ok(money.words.includes('unpaid'));
   const have = new Set(job.input.task_types.map((t) => t.key));
   assert.ok(job.input.starters.length >= 12);
   assert.ok(job.input.starters.every((s) => !have.has(s.key)), 'a kind the company already has is not listed twice');
@@ -799,13 +799,22 @@ test('starters: a kind of work from the catalog records its starter, and an olde
   const again = await mods.pool.tx((client) => mods.brief.ensureTaskType(client, company.id, 'quotes', 'anything'));
   assert.equal(again.starter_version, 7, 'a linked kind is not touched again');
 
-  // Now that the company has these kinds, Chief sees them as its own task types, not as catalog entries.
+  // Now that the company has these kinds, Chief sees them as its own task types, not as catalog
+  // entries, and a new item of a kind the company labelled itself keeps the company's label.
   mods.clock.setOffset(6 * DAY);
   assert.equal(await mods.daily.askDailyQuestion(company), true);
+  fake.loadmap = () => ({
+    say: 'One.',
+    items: [{ title: 'Price the summer camp', detail: '', bucket: 'hand_off', reason: '', type_key: 'quotes', type_label: 'quote' }],
+  });
   assert.equal((await api('POST', '/api/chief/message', { text: 'More fees to chase.' })).status, 202);
   await settled();
+  fake.loadmap = null;
   const job = jobsOf('chief_loadmap').at(-1);
   assert.ok(job.input.task_types.some((t) => t.key === 'money_owed' && t.label === 'payment reminder'));
   assert.ok(job.input.task_types.some((t) => t.key === 'quotes' && t.label === 'price quotes'));
   assert.ok(!job.input.starters.some((x) => x.key === 'money_owed' || x.key === 'quotes'));
+  const { rows: [priced] } = await q(`select type_key, type_label from load_item where title = 'Price the summer camp'`);
+  assert.deepEqual(priced, { type_key: 'quotes', type_label: 'price quotes' });
+  assert.equal((await events('loadmap.item_added')).at(-1).details.starter, 'quotes');
 });

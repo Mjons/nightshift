@@ -3,7 +3,7 @@
   "version": 1,
   "label": "welcome task",
   "about": "Getting a new customer, member or team member set up: welcome notes, first steps, checklists.",
-  "words": ["onboarding", "onboard", "welcome note", "welcome email", "welcome pack", "new member", "new members", "new customer", "first day"],
+  "words": ["onboarding", "onboard", "onboarded", "welcome note", "welcome email", "welcome pack", "welcome letter"],
   "brief": {
     "goal": "Draft the welcome note and the list of first steps for the new person.",
     "done_looks_like": "A welcome note and a short checklist, ready for you to edit and send yourself.",
