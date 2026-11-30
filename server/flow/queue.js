@@ -15,6 +15,7 @@ import { track } from './background.js';
 import { RUNGS, actionLabel, performAction, recordRequestedActions } from './actions.js';
 import { takeSoloSample } from './trust.js';
 import { rulesForRun } from './rules.js';
+import { generalDraftFacts } from '../agents/prompts.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -119,6 +120,9 @@ async function taskPlan(company, task, brief, agent, typeRow) {
       item: { title, detail: item?.detail || '' },
       brief: briefFields,
       worker_name: agent.name || '',
+      // Phase 1.9: the company's name, what it does, its red lines, and the owner's instructions
+      // for this agent (null = the standard playbook), for generalDraftSystemPrompt.
+      ...generalDraftFacts(company, agent),
       lessons,
       rules,
       sample_dir: sampleDir,

@@ -65,7 +65,7 @@ export function asData(v, max = 2000) {
 }
 
 /** One line, as data: no line breaks, no tags. */
-function line(v, max = 300) {
+export function line(v, max = 300) {
   return asData(String(v ?? '').replace(/\s+/g, ' ').trim(), max);
 }
 

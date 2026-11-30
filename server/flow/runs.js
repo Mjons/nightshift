@@ -242,7 +242,11 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
   };
 
   await query(`update agent set status = 'running' where id = $1`, [agent.id]);
-  await logEvent({ ...base, kind: 'agent.run.started', details: { run_id: runId, purpose, rung, simulated: gate.simulate } });
+  // Phase 1.9: a general draft by an agent with the owner's own instructions records which version
+  // of them it ran with, so the log shows which version wrote which draft.
+  const version = purpose === 'general_draft' && typeof input?.instructions === 'string' && input.instructions
+    && Number.isInteger(input.instructions_version) ? { instructions_version: input.instructions_version } : {};
+  await logEvent({ ...base, kind: 'agent.run.started', details: { run_id: runId, purpose, rung, simulated: gate.simulate, ...version } });
 
   // Tool events arrive while the run is going. Chain them so they land in the order they happened.
   let toolLog = Promise.resolve();
@@ -307,7 +311,7 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
     try { await noteRunOutcome(company.id, error ? error.code : 'ok'); } catch (err) { console.error('[runs] status not updated:', err.message); }
   }
   if (error) {
-    await logEvent({ ...base, ...usage, kind: 'agent.run.failed', details: { run_id: runId, purpose, error, simulated } });
+    await logEvent({ ...base, ...usage, kind: 'agent.run.failed', details: { run_id: runId, purpose, error, simulated, ...version } });
     return { status: 'failed', run_id: runId, result, error };
   }
   await logEvent({
@@ -319,6 +323,7 @@ export async function runAgent({ company, agent, purpose, rung, input, subject, 
       web_searches: result.usage?.web_searches ?? null,
       api_key_source: result.api_key_source ?? null,
       simulated,
+      ...version,
       ...extra,
     },
   });
