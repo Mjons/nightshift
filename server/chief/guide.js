@@ -43,7 +43,8 @@ function googleText(highsignal, g) {
  * The guide text. `framework` is the company's framework (config/frameworks/<id>.json),
  * `highsignal` switches the applicant wording on.
  */
-export function chiefGuide({ framework, highsignal = false, webSearch = null, models = [], google = null } = {}) {
+export function chiefGuide({ framework, highsignal = false, webSearch = null, models = [], google = null, maxAgents = 10 } = {}) {
+  const agentsMax = Number.isInteger(maxAgents) && maxAgents > 0 ? maxAgents : 10;
   const modelNames = (Array.isArray(models) ? models : []).filter((m) => typeof m === 'string' && m).join(', ');
   const webNow = webSearch === true ? 'It is on for this company.' : webSearch === false ? 'It is off for this company.' : '';
   const unlocks = Array.isArray(framework?.unlocks) ? framework.unlocks : [];
@@ -73,7 +74,7 @@ Modules. They appear one at a time, at most one offer a day, from day ${firstOff
 ${unlocks.map((u) => `- ${earnsLine(u)}`).join('\n')}
 
 Load Map: everything still on the owner, each item marked keep or hand off. Hand an item off and a worker (the Drafter, or the specialist for that kind of work) writes a first draft.
-Roster: name a specialist for one kind of work.
+Roster: name a specialist for one kind of work. Once the Roster is open, New agent under Working for makes an agent of the owner's own: a name, the kind of work it owns (in the owner's own words), a model, and the owner's own instructions for how to do that work. Work of that kind then goes to it. It starts at Shadow, whatever the Drafter earned on that work. The red lines and the permission checks always win over its instructions, and instructions never give it a tool or an action. Its settings show the instructions, which can be changed or put back to the standard ones. A company can have at most ${agentsMax} agents besides Chief.${highsignal ? ' The High Signal sample has no New agent: it keeps the agents it has.' : ''}
 Trust Ladder: rungs are Shadow, Co-pilot, Solo, Silent. Shadow only reads and drafts. ${streak} approvals in a row, untouched, earns the offer to move up. One edit or send-back drops a rung.
 Keyring: from Co-pilot up, an agent can ask for one outward action. The first time, the owner grants scoped, time-limited access. Agents never hold a login; Nightshift makes the change itself.
 Scoreboard: the week's work moved off the owner, and an offer of one afternoon offline.

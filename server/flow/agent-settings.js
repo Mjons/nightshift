@@ -4,19 +4,29 @@
 // (rungs.toolsFor, chiefSearch, checkSpend, the trust rows), so the page cannot claim a tool or a
 // limit the agent does not really have. Promotion is never here: it is earned through the Trust
 // Ladder offer. Spend caps stay in config and are shown read only. Every change is logged.
+//
+// Phase 1.9: the owner's own agents. Once the Roster is open the owner makes one here (a name, the
+// kind of work it owns, a model and their own instructions); it works like a specialist and starts
+// at Shadow. Any general drafting worker's instructions can be changed or reset here too.
 import { query, tx } from '../db/pool.js';
-import { config } from '../config.js';
+import { config, agentConfig } from '../config.js';
 import { logEvent } from '../events/log.js';
+import { now } from '../clock.js';
 import { HttpError, badRequest, conflict, notFound } from '../routes/http.js';
 import { getCompanyById, companyFolder, isHighSignal } from './company.js';
 import { checkSpend } from './spend.js';
 import { chiefSearch } from './chat.js';
-import { checkName, NAME_MAX } from './roster.js';
+import {
+  checkName, NAME_MAX, KIND_MAX, INSTRUCTIONS_MAX, bindSpecialist, checkCanMakeAgent, checkInstructions,
+  countWorkers, maxAgents, resolveKind, startingInstructions,
+} from './roster.js';
 import { demoteByOwner, sampleEvery } from './trust.js';
 import { actionLabel } from './actions.js';
 import { activeRules, addRule, removeRule, RULES_PER_KIND, RULE_MAX } from './rules.js';
+import { ensureTaskType, GENERAL_TYPE, APPLICANT_TYPE } from './brief.js';
+import { lockGuide, withdrawStaleRosterOffers } from '../guide/engine.js';
 import { toolsFor, ACTION_TOOLS } from '../agents/rungs.js';
-import { loadPlaybook } from '../agents/prompts.js';
+import { generalDraftFacts, generalDraftSystemPrompt, loadPlaybook, PURPOSE_PLAYBOOK } from '../agents/prompts.js';
 
 const RUNG_LABEL = Object.freeze({ shadow: 'Shadow', copilot: 'Co-pilot', solo: 'Solo', silent: 'Silent' });
 const RUNG_ORDER = Object.freeze(['shadow', 'copilot', 'solo', 'silent']);
@@ -49,6 +59,13 @@ async function loadAgent(companyId, agentId, client, { lock = false } = {}) {
   if (!agent || agent.retired) throw notFound('No such agent.');
   return agent;
 }
+
+/** Only general drafting workers take the owner's instructions: never Chief, never the applicant reader. */
+const canHaveInstructions = (agent) =>
+  agent.kind === 'worker' && agent.playbook === PURPOSE_PLAYBOOK.general_draft && !agent.retired;
+
+/** The part of a general draft's input its system prompt reads, exactly as the queue builds it. */
+const draftPromptInput = (company, agent) => ({ worker_name: agent.name || '', ...generalDraftFacts(company, agent) });
 
 const purposeFor = (typeKey) => (typeKey === 'applicant_review' ? 'applicant_review' : 'general_draft');
 const lower = (s) => String(s || '').toLowerCase();
@@ -163,11 +180,15 @@ export async function agentSettings(companyId, agentId) {
 
   let playbook;
   if (isChief) playbook = { title: 'How Chief works', text: CHIEF_PLAYBOOK };
-  else {
+  else if (agent.playbook === PURPOSE_PLAYBOOK.general_draft) {
+    // The exact system prompt its next general draft gets, built by the function the run uses.
+    playbook = { title: 'Its standing instructions', text: generalDraftSystemPrompt(draftPromptInput(company, agent)) };
+  } else {
     let text = '';
     try { text = loadPlaybook(agent.playbook, 'general-draft'); } catch { text = ''; }
     playbook = { title: 'Its standing instructions', text };
   }
+  const instructionsEditable = canHaveInstructions(agent);
 
   const lessons = (Array.isArray(agent.lessons) ? agent.lessons : [])
     .map((text, index) => ({ index, text }))
@@ -188,6 +209,14 @@ export async function agentSettings(companyId, agentId) {
     red_lines: Array.isArray(company.red_lines) ? company.red_lines : [],
     red_lines_where: 'Change them on a brief card: open a brief from the map and press Edit red lines.',
     playbook,
+    // Phase 1.9: the owner's own instructions (null text = the standard playbook).
+    instructions: {
+      editable: instructionsEditable,
+      custom: instructionsEditable && typeof agent.instructions === 'string',
+      text: instructionsEditable && typeof agent.instructions === 'string' ? agent.instructions : null,
+      version: Number.isInteger(agent.instructions_version) ? agent.instructions_version : 0,
+      max: INSTRUCTIONS_MAX,
+    },
     rules: rules.map((r) => ({
       id: r.id, text: r.text, source: r.source, created_at: r.created_at,
       type_key: r.type_key || null, type_label: r.type_label || null,
@@ -208,8 +237,11 @@ export async function agentSettings(companyId, agentId) {
   };
 }
 
-/** PATCH /api/agents/:id: { name?, model? }. Logs agent.renamed and agent.updated. */
-export async function updateAgent({ companyId, memberId, agentId, name, model }) {
+/**
+ * PATCH /api/agents/:id: { name?, model?, instructions? }. Logs agent.renamed, agent.updated and
+ * agent.instructions_changed. `instructions` text sets them, null resets to the standard playbook.
+ */
+export async function updateAgent({ companyId, memberId, agentId, name, model, instructions }) {
   await tx(async (client) => {
     const agent = await loadAgent(companyId, agentId, client, { lock: true });
     if (name !== undefined) {
@@ -239,6 +271,130 @@ export async function updateAgent({ companyId, memberId, agentId, name, model })
         }, client);
       }
     }
+    if (instructions !== undefined) {
+      if (!canHaveInstructions(agent)) throw badRequest("This agent's instructions cannot be changed.");
+      const next = instructions === null ? null : checkInstructions(instructions);
+      const current = typeof agent.instructions === 'string' ? agent.instructions : null;
+      if (next !== current) {
+        const version = (Number.isInteger(agent.instructions_version) ? agent.instructions_version : 0) + 1;
+        await client.query(
+          'update agent set instructions = $2, instructions_version = $3 where id = $1', [agent.id, next, version]);
+        await logEvent({
+          company_id: companyId, actor_type: 'member', actor_id: memberId,
+          kind: 'agent.instructions_changed', subject_type: 'agent', subject_id: agent.id,
+          details: { agent_id: agent.id, version, text: next, reset: next === null },
+        }, client);
+      }
+    }
+  });
+  return agentSettings(companyId, agentId);
+}
+
+// ---- your own agents (Phase 1.9) ---------------------------------------------------------------
+
+/** Kinds of work here with no agent of their own yet, oldest first (never general or applicant review). */
+async function openKinds(client, companyId) {
+  const { rows } = await client.query(
+    `select key as type_key, label as type_label from task_type
+      where company_id = $1 and specialist_agent_id is null and key <> all($2)
+      order by created_at, key`, [companyId, [GENERAL_TYPE, APPLICANT_TYPE]]);
+  return rows;
+}
+
+/** The model a new agent gets when none is picked: the Drafter's, from config. */
+const defaultModel = () => agentConfig(PURPOSE_PLAYBOOK.general_draft).model || allowedModels()[0]?.id || null;
+
+/** GET /api/agents/new: what the New agent form needs. 403 highsignal / locked. */
+export async function newAgentView(companyId) {
+  const company = await getCompanyById(companyId);
+  const client = { query };
+  await checkCanMakeAgent(client, company);
+  const [kinds, agentsNow] = await Promise.all([openKinds(client, companyId), countWorkers(client, companyId)]);
+  const max = maxAgents();
+  const full = agentsNow >= max;
+  return {
+    can_create: !full,
+    reason: full ? `This company has ${agentsNow} agents, the most it can have.` : null,
+    kinds,
+    models: allowedModels(),
+    default_model: defaultModel(),
+    limits: {
+      name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX, agents_max: max, agents_now: agentsNow,
+    },
+  };
+}
+
+/**
+ * GET /api/agents/new/prefill: the kind of work as create would resolve it, and a plain starting
+ * text for its instructions. Reads only.
+ */
+export async function prefillView(companyId, { typeKey, kind }) {
+  const company = await getCompanyById(companyId);
+  const client = { query };
+  await checkCanMakeAgent(client, company);
+  const r = await resolveKind(client, companyId, { typeKey, kind });
+  return {
+    type_key: r.key,
+    type_label: r.label,
+    starter: Boolean(r.starter),
+    instructions: startingInstructions({ label: r.label, starter: r.starter }),
+  };
+}
+
+/**
+ * POST /api/agents: the owner's own agent. One transaction under the Roster's name lock: it owns
+ * one kind of work like a specialist, runs the general draft playbook with the owner's
+ * instructions, and starts at Shadow whatever the Drafter earned on that work.
+ * -> the new agent's settings view.
+ */
+export async function createCustomAgent({ companyId, memberId, name, typeKey, kind, model, instructions }) {
+  const agentId = await tx(async (client) => {
+    // The guide's lock first (no offer can be made for this kind meanwhile), then the names lock.
+    await lockGuide(client, companyId);
+    await client.query('select pg_advisory_xact_lock(hashtext($1))', ['agent_names:' + companyId]);
+    const company = await getCompanyById(companyId, client);
+    await checkCanMakeAgent(client, company);
+    const count = await countWorkers(client, companyId);
+    if (count >= maxAgents()) {
+      throw conflict('too_many_agents', `This company has ${count} agents, the most it can have.`);
+    }
+
+    const kindOf = await resolveKind(client, companyId, { typeKey, kind }, { lock: true });
+    const cleanName = await checkName(client, companyId, name, null, { empty: 'Give your agent a name.' });
+    const allowed = allowedModels();
+    const pick = model === undefined || model === null || model === '' ? defaultModel() : model;
+    if (typeof pick !== 'string' || !allowed.some((m) => m.id === pick)) {
+      throw badRequest(`Pick one of these models: ${allowed.map((m) => m.label).join(', ')}.`);
+    }
+    const text = checkInstructions(instructions);
+
+    const taskType = await ensureTaskType(client, companyId, kindOf.key, kindOf.label);
+    const { rows: [locked] } = await client.query('select * from task_type where id = $1 for update', [taskType.id]);
+    if (locked.specialist_agent_id) throw conflict('has_specialist', 'That kind of work already has its own agent.');
+
+    const playbook = PURPOSE_PLAYBOOK.general_draft;
+    const { rows: [agent] } = await client.query(
+      `insert into agent (company_id, kind, name, playbook, model, daily_cap_usd, specialist, task_type_id,
+                          instructions, instructions_version)
+       values ($1, 'worker', $2, $3, $4, $5, true, $6, $7, 1) returning *`,
+      [companyId, cleanName, playbook, pick, agentConfig(playbook).daily_cap_usd ?? null, locked.id, text]);
+    // Always Shadow: an agent with new instructions has earned nothing yet, whatever the Drafter has.
+    await client.query(
+      `insert into trust (company_id, agent_id, task_type_id, rung, streak, updated_at)
+       values ($1, $2, $3, 'shadow', 0, $4)`, [companyId, agent.id, locked.id, now()]);
+    await bindSpecialist(client, { companyId, taskType: locked, agentId: agent.id });
+    // An open Roster offer for this kind could only fail now; withdraw it so it blocks nothing.
+    await withdrawStaleRosterOffers(client, companyId);
+
+    await logEvent({
+      company_id: companyId, actor_type: 'member', actor_id: memberId,
+      kind: 'agent.created', subject_type: 'agent', subject_id: agent.id,
+      details: {
+        name: cleanName, type: locked.key, specialist: true, custom: true, from_agent_id: null,
+        model: pick, instructions_version: 1, instructions: text,
+      },
+    }, client);
+    return agent.id;
   });
   return agentSettings(companyId, agentId);
 }

@@ -94,5 +94,8 @@
   },
   "companies": {
     "max_active": 12
+  },
+  "roster": {
+    "max_agents": 10
   }
 }

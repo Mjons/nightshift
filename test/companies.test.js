@@ -658,6 +658,8 @@ test('upgrade: a Phase 1.2 install with an owner gets the account; the old passw
     assert.equal(accounts[0].last_company_id, owner.company_id);
     assert.equal((await dbAdmin.query('select account_id from member where id = $1', [owner.id])).rows[0].account_id, accounts[0].id);
     assert.equal((await dbAdmin.query('select account_id from session')).rows[0].account_id, accounts[0].id);
+    // Then every later migration, as the server's own migrate step does on start.
+    for (const f of files.filter((x) => x > upgrade)) await dbAdmin.query(fs.readFileSync(path.join(dir, f), 'utf8'));
 
     const url = new URL(savedUrl);
     url.pathname = '/' + name;
