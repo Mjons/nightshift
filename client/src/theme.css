@@ -1057,6 +1057,18 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .as-down { align-self: flex-start; font-size: 10px; }
 .as-down:hover { color: var(--coral); }
 .as-confirm { display: flex; flex-direction: column; gap: 4px; }
+.as-instr-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.as-instr-text { margin-top: 0; }
+.as-instr-input { min-height: 180px; font-size: 13px; line-height: 1.5; }
+/* New agent (Roster): the same drawer as agent settings */
+.na-form { display: flex; flex-direction: column; }
+.na-reason { margin-top: 16px; }
+.na-own-label { margin-top: 6px; }
+.na-kind-note { margin-top: 0; }
+.na-text { min-height: 200px; font-size: 13px; line-height: 1.5; }
+.na-text-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.na-suggest { font-size: 10.5px; }
+.na-actions { margin-top: 16px; }
 .as-playbook summary { cursor: pointer; color: var(--faint); font-size: 10.5px; }
 .as-playbook summary:hover { color: var(--text); }
 .as-playbook-text {
@@ -1333,6 +1345,8 @@ button, input, textarea, select { font: inherit; color: inherit; }
 }
 .agents-head { color: var(--muted); font-size: 10.5px; margin-bottom: 10px; }
 .agent-list { display: flex; flex-direction: column; gap: 12px; }
+.agents-new { margin-top: 12px; font-size: 10.5px; }
+.agent-list:empty + .agents-new { margin-top: 0; }
 .agent-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) minmax(24px, 1fr) auto; align-items: center; gap: 12px; animation: rise var(--t) var(--ease); }
 .agent-sq { position: relative; width: 34px; height: 34px; border-radius: 10px; background: var(--teal); box-shadow: 0 0 18px rgba(79, 219, 201, 0.25); }
 .agent-ping { position: absolute; inset: -4px; border-radius: 13px; border: 1px solid var(--teal); animation: ping 1.6s var(--ease) infinite; }
