@@ -896,7 +896,7 @@ Takes the guide's lock, then the per-company names lock (`agent_names:<company i
 
 ## A.5 State and AgentSettings
 - State (`GET /api/state`) gains top-level `can_make_agent: boolean` next to `agents`: true when the Roster is unlocked and the company is not High Signal and not archived. It stays true at the agent limit (the form says why). Each `agents[]` entry gains `custom: boolean` (instructions set). `GET /api/agents` (the list) gains `custom` the same way.
-- AgentSettings `agent` gains `instructions: { editable, custom, text: string | null, version, max: 4000 }`. `editable` is true only for workers on the `general-draft` playbook.
+- AgentSettings `agent` gains `instructions: { editable, custom, text: string | null, version, max: 4000 }`. `editable` is true only for workers on the `general-draft` playbook, and never in the High Signal sample or a company on its data: there `PATCH` with `instructions` answers 403 `highsignal`.
 - For `general-draft` workers, `agent.playbook.text` is the exact system prompt its next general draft gets (`generalDraftSystemPrompt` with this company's facts and the agent's name and instructions). Title stays "Its standing instructions". Chief and the applicant reader are as before.
 
 ## A.6 The general draft prompt (every general draft: the Drafter, specialists, custom agents)
