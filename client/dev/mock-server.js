@@ -50,8 +50,7 @@
 //                           Google asking to sign in again. Connect goes to a fake Google page in the mock.
 //                           The High Signal sample never shows anything Google.
 //   MOCK_MAKE_AGENT=1       your own agents (Roster): "New agent" under Working for in any company, the High
-//                           Signal sample too (the real server refuses it there). full: the button shows but
-//                           the form says the company has as many agents as it can have. Without the switch
+//                           Signal sample too (the real server refuses it there). Without the switch
 //                           it shows once Roster is open in a company that is not the High Signal sample.
 //                           Try it with MOCK_START=p1-agents MOCK_MAKE_AGENT=1. Words with "social",
 //                           "invoice" or "customer" match a starter; words with "applicant" name work a
@@ -278,7 +277,7 @@ function dayKeyOf(day) {
 }
 
 function makeAgentMode(v) {
-  return v === 'full' ? 'full' : v === '1' || v === true || v === 'on' ? 'on' : false;
+  return v === '1' || v === true || v === 'on' ? 'on' : false;
 }
 
 function capMode(v) {
@@ -626,7 +625,6 @@ function settingsView(a) {
 }
 
 // ---------- your own agents (Roster) ----------
-const AGENTS_MAX = 10;
 const NAME_MAX = 24;
 const KIND_MAX = 60;
 const INSTRUCTIONS_MAX = 4000;
@@ -729,14 +727,14 @@ function checkNewName(name) {
   return null;
 }
 function newAgentForm() {
-  const full = flags.makeAgent === 'full' || db.agents.length >= AGENTS_MAX;
+  // No limit on how many agents a company has (decision 83).
   return {
-    can_create: !full,
-    reason: full ? `This company has ${AGENTS_MAX} agents, the most it can have. Retire one before you make another.` : null,
+    can_create: true,
+    reason: null,
     kinds: mockOpenKinds(),
     models: MODELS,
     default_model: DEFAULT_MODEL,
-    limits: { name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX, agents_max: AGENTS_MAX, agents_now: full ? AGENTS_MAX : db.agents.length },
+    limits: { name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX },
   };
 }
 function refuseNewAgent(res) {
@@ -745,8 +743,6 @@ function refuseNewAgent(res) {
 }
 // Answers [201, agent] or [status, code, message].
 function createAgent(body) {
-  const form = newAgentForm();
-  if (!form.can_create) return [409, 'too_many', form.reason];
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   const badName = checkNewName(name);
   if (badName) return [400, 'bad_request', badName];

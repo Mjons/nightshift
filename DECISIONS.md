@@ -510,3 +510,11 @@ Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growin
 - **Chief's guide** names the limit from config. The High Signal guide says the sample has no New agent; the blank guide never names High Signal.
 - **The prefill text** for a starter is built from the starter's brief, which Chief wrote to the owner, so a line such as "ready for you to send yourself" reads from the owner's side. It is a starting point the owner edits; the playbook's rules and the red lines still say the agent never sends anything.
 - **The playbook file** still opens with "This is exactly what the Drafter (and any specialist built from it) is told". Without instructions it is now wrapped in the company line and the red lines, so the sentence is a little less exact than before. The file was left as it is because the instructions cut finds that paragraph by those words.
+
+## No limit on agents (2026-12-01)
+
+### 83. A company can have as many agents as the owner makes
+- **Why:** Michael's call: "there should be no agent limit."
+- **What:** the 10-worker limit from #80 is gone. `roster.max_agents` left config, create no longer answers 409 `too_many_agents`, and Chief's guide no longer names a limit. The New agent form keeps `can_create` (always true now) and `reason` (always null) so the client is unchanged; `limits` lost `agents_max` and `agents_now`.
+- **What still holds:** one agent per kind of work, names unique, instructions at most 4000 characters. Spend is still held by the daily caps per agent and per company, whatever the number of agents.
+- **To undo:** put back `maxAgents` and `countWorkers` in `server/flow/roster.js` and the check in `createCustomAgent`.

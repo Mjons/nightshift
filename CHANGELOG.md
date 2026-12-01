@@ -2,6 +2,9 @@
 
 What changed, newest first. Why each choice was made is in `DECISIONS.md` (numbers in brackets).
 
+## No limit on agents (2026-12-01)
+- A company can have as many agents as you make. The 10-agent limit and `roster.max_agents` are gone. Spend is still held by the daily caps. [83]
+
 ## Phase 1.9: Your own agents (2026-12-01)
 
 **New**
@@ -18,7 +21,7 @@ What changed, newest first. Why each choice was made is in `DECISIONS.md` (numbe
 - The High Signal sample keeps the agents it has. It cannot make new ones or change their instructions.
 
 **Limits**
-- At most 10 working agents per company (`roster.max_agents` in config). [80]
+- At most 10 working agents per company (`roster.max_agents` in config). [80] Removed the same day, see above.
 - Instructions are 1 to 4,000 characters. Only one agent can own each kind of work.
 
 **Changed**
