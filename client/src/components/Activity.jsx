@@ -29,6 +29,7 @@ export const EVENT_LABEL = {
   'agent.created': 'Specialist created',
   'agent.renamed': 'Agent renamed',
   'agent.updated': 'Agent model changed',
+  'agent.instructions_changed': 'Agent instructions changed',
   'agent.rule_added': 'Standing rule added',
   'agent.rule_removed': 'Standing rule removed',
   'agent.lesson_removed': 'Lesson removed',

@@ -681,8 +681,11 @@ test('workState: day question, Load Map, every worker with rungs', async () => {
   assert.deepEqual(names.sort(), ['Drafter', 'Mira', 'Rae']);
   assert.ok(!names.includes('Nova'), 'Chief is not a worker');
   const rae = s.agents.find((a) => a.name === 'Rae');
-  assert.deepEqual(Object.keys(rae).sort(), ['id', 'name', 'rungs', 'specialist', 'status', 'tasks_done', 'type']);
+  assert.deepEqual(Object.keys(rae).sort(), ['custom', 'id', 'name', 'rungs', 'specialist', 'status', 'tasks_done', 'type']);
   assert.equal(rae.specialist, true);
+  assert.equal(rae.custom, false);
+  // Phase 1.9: the High Signal sample never makes its own agents, even with the Roster open.
+  assert.equal(s.can_make_agent, false);
   assert.deepEqual(rae.type, { key: 'applicant_review', label: 'Applicant review' });
   assert.deepEqual(rae.rungs, [{ type_key: 'applicant_review', type_label: 'Applicant review', rung: 'shadow', streak: 0 }]);
   const drafter = s.agents.find((a) => a.name === 'Drafter');

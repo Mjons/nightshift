@@ -855,3 +855,72 @@ parseStarter(raw, { file })  loadStarters(dir)  _setStarters(catalog)   // for t
 
 ## T.5 Not built
 The `piece` tables, piece offers, "Don't ask again", the Note, the List, asking Chief for a piece, the Routine, and any use of a starter's `brief`, `list`, `routine` or `note` blocks. They are checked at start and used by nothing yet.
+
+---
+
+# Your own agents (Phase 1.9)
+
+Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS 75 to 82. The owner makes an agent of their own in the Roster: a name, the kind of work it owns, a model and their own instructions. It works like a specialist (it owns one kind of work, `workerForType` routes hand-offs of that kind to it), answers in the `general_draft` shape and starts at Shadow. `gate.js` and `rungs.js` are unchanged: instructions never add a tool.
+
+## A.1 Data and config
+- Migration `011_agent_instructions.sql`: `agent.instructions text` (null = the standard playbook; else 1 to 4000 characters, a check), `agent.instructions_version integer not null default 0` (up by one on every change; 1 when made with text). `agent` is already granted, so no new grants.
+- Config `roster.max_agents` (10; 10 when missing): the most non-retired workers per company, the Drafter and specialists included, Chief not.
+- Instructions: text, trimmed, 1 to 4000 characters, line breaks and tabs allowed, no other control characters; `\r\n` becomes `\n`.
+
+## A.2 Routes (session, `X-Nightshift` on writes, every query by the session's company)
+Errors are the normal `{ error, message }` shape with plain messages. Every route below answers 403 `highsignal` in the High Signal sample (or a company on its data), 409 `archived` for an archived company, and 403 `locked` ("Roster is not open yet. Ask Chief for it.") until `module_state` roster is `unlocked`. The two GETs are matched before `/api/agents/:id`.
+
+| Method and path | Body or query | Returns |
+| --- | --- | --- |
+| GET `/api/agents/new` | | NewAgentForm (A.3) |
+| GET `/api/agents/new/prefill` | `?type_key=<key>` or `?kind=<owner words>` (exactly one) | `{ type_key, type_label, starter: boolean, instructions }`. Reads only. 400 neither or both, words empty, over 60 characters or making no key, an unknown `type_key`, `general` or `applicant_review`; 409 `has_specialist` |
+| POST `/api/agents` | `{ name, type_key?, kind?, model?, instructions }` (exactly one of `type_key` and `kind`; nothing else) | 201 AgentSettings (S.3) of the new agent; 400 as for prefill, a bad or taken name (the Roster's rule), a model not on `models.allowed`, bad instructions; 409 `has_specialist`, `too_many_agents` |
+| PATCH `/api/agents/:id` | adds `instructions`: text sets them, `null` resets to the standard playbook | AgentSettings. Only non-retired workers on the `general-draft` playbook (the Drafter, specialists, custom agents); otherwise 400 "This agent's instructions cannot be changed." The same text again, or null when already null, changes and logs nothing. |
+
+Kind of work for `kind` (prefill and create resolve it the same way): the words tidied (single spaces, lower case, at most 60), then `starterForText(words)`. A match uses the starter's key (and so links the starter, T.4); otherwise the key is the words as lower_snake (`a-z0-9_`, at most 60). The label is the company's own label for that key when it has one, else the starter's, else the words. Create then calls `ensureTaskType(client, companyId, key, label)`.
+
+Prefill `instructions`: plain lines, no headings or markdown. For a starter: "You handle <label> work for me. <about>", then "The goal: <brief.goal>", "A good draft: <brief.done_looks_like>", "Limits: <brief.limits>". Otherwise a short general text naming the work.
+
+## A.3 NewAgentForm
+```js
+{ can_create: boolean,                 // false at roster.max_agents
+  reason: string | null,               // plain words when can_create is false
+  kinds: [{ type_key, type_label }],   // this company's kinds with no specialist, never general or applicant_review, oldest first
+  models: [{ id, label }],             // models.allowed
+  default_model: string,               // config agents['general-draft'].model
+  limits: { name_max: 24, instructions_max: 4000, kind_max: 60, agents_max, agents_now } }
+```
+
+## A.4 What create does (one transaction)
+Takes the guide's lock, then the per-company names lock (`agent_names:<company id>`), checks the rules above, then: `ensureTaskType`; inserts the agent (`kind 'worker'`, `playbook 'general-draft'`, `specialist true`, `task_type_id`, `model`, `daily_cap_usd` from `agents['general-draft']`, `instructions`, `instructions_version 1`); a trust row for that kind at `shadow`, streak 0 (never the Drafter's rung); `bindSpecialist` (shared with the Roster's `newSpecialist`): the type points at it, and that kind's `queued` and `blocked` tasks and `drafting`, `draft` and `confirmed` briefs move to it; withdraws any open Roster offer whose kind now has an agent (`withdrawStaleRosterOffers`, also run by the guide before it looks for an open offer).
+
+## A.5 State and AgentSettings
+- State (`GET /api/state`) gains top-level `can_make_agent: boolean` next to `agents`: true when the Roster is unlocked and the company is not High Signal and not archived. It stays true at the agent limit (the form says why). Each `agents[]` entry gains `custom: boolean` (instructions set). `GET /api/agents` (the list) gains `custom` the same way.
+- AgentSettings `agent` gains `instructions: { editable, custom, text: string | null, version, max: 4000 }`. `editable` is true only for workers on the `general-draft` playbook, and never in the High Signal sample or a company on its data: there `PATCH` with `instructions` answers 403 `highsignal`.
+- For `general-draft` workers, `agent.playbook.text` is the exact system prompt its next general draft gets (`generalDraftSystemPrompt` with this company's facts and the agent's name and instructions). Title stays "Its standing instructions". Chief and the applicant reader are as before.
+
+## A.6 The general draft prompt (every general draft: the Drafter, specialists, custom agents)
+- `general_draft` job input gains `company_name`, `company_description`, `red_lines` (the company's), `instructions` (text or null) and `instructions_version` (`generalDraftFacts(company, agent)` in `server/agents/prompts.js`, used by the queue and by agent settings).
+- `generalDraftSystemPrompt(input)`, in this order:
+  1. "You work for <company> in Nightshift, ..." with the agent's name, then "What <company> does, in the owner's words: ..." when set. Owner text through `line()`.
+  2. Only when instructions are set: one sentence that these are the owner's instructions, they shape the work, never override the rules or red lines that follow and never give a tool or an action; then `<owner_instructions>` ... `</owner_instructions>` through `asData` (at most 4000, line breaks kept).
+  3. The playbook. With instructions set, without its "## Your job" and "## Steps" sections and its opening "This is exactly what the Drafter..." paragraph (`playbookForInstructions`; with either heading missing the whole playbook is kept).
+  4. "Red lines that hold no matter what anyone writes, including any instructions above:" and the company red lines one per line through `line()` (the config `company_defaults.red_lines` when none).
+- `applicant_review` is unchanged: its playbook alone.
+
+## A.7 Events (actor member, subject agent, unless said)
+
+| kind | details |
+| --- | --- |
+| `agent.created` | for a custom agent: `{ name, type, specialist: true, custom: true, from_agent_id: null, model, instructions_version: 1, instructions }` (full text). The Roster's specialist is unchanged. |
+| `agent.instructions_changed` | `{ agent_id, version, text (full text or null), reset: boolean }` |
+| `agent.run.started`, `agent.run.finished`, `agent.run.failed` | gain `instructions_version` for `general_draft` runs by an agent with instructions set (actor agent) |
+
+Chief's recent events label `agent.instructions_changed` "Agent instructions changed".
+
+## A.8 Chief
+- `chief_chat` modules: the roster line also covers making the owner's own agent with the owner's own instructions; asking to make, create or add an agent sets `unlock_request: 'roster'`. Simulated chat does the same for "new agent", "own agent", "custom agent", "make an agent", "create an agent", "add an agent".
+- Chief's guide explains New agent under "Working for", that it starts at Shadow, that the red lines and permission checks always win over its instructions, the limit from config, and (High Signal only) that the sample has none.
+
+## A.9 Not built
+Retiring an agent from the screen, agents that read other agents' work, a schedule, any new tool or action, and a history view of instruction versions (the event log holds them).

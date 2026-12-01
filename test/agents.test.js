@@ -393,7 +393,11 @@ test('lessons are data in a tag: last 10, one line each, clipped, cannot close t
   assert.match(p.prompt, /<lessons>\n- Keep it short\.\n- Sign off as the team\.\n<\/lessons>/);
   assert.match(p.prompt, /<item>/);
   assert.match(p.prompt, /at most 3 searches/);
-  assert.equal(p.systemPrompt, loadPlaybook('general-draft'));
+  // Phase 1.9: the whole playbook, after the company line and before the red lines (no instructions set).
+  assert.ok(p.systemPrompt.includes(loadPlaybook('general-draft').trim()), 'the whole playbook is in it');
+  assert.match(p.systemPrompt, /^You work for the company in Nightshift/);
+  assert.match(p.systemPrompt, /Red lines that hold no matter what anyone writes, including any instructions above:(\n- [^\n]+)+$/);
+  assert.doesNotMatch(p.systemPrompt, /owner_instructions/);
   const a = buildPrompts(review('shadow', { lessons: ['Quote the revenue line exactly.'] }));
   assert.match(a.prompt, /<lessons>\n- Quote the revenue line exactly\.\n<\/lessons>/);
 });

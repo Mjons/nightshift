@@ -47,6 +47,7 @@ const EVENT_LABEL = Object.freeze({
   'grant.created': 'Access granted', 'grant.expired': 'Access expired', 'grant.revoked': 'Access revoked',
   'agent.created': 'Specialist created', 'agent.renamed': 'Agent renamed', 'agent.updated': 'Agent model changed',
   'agent.rule_added': 'Standing rule added', 'agent.rule_removed': 'Standing rule removed', 'agent.lesson_removed': 'Lesson removed',
+  'agent.instructions_changed': 'Agent instructions changed',
   'sample.fed': 'New applicants arrived', 'owner.answered': 'Owner answered Chief',
   'boss.started': 'Offline afternoon started', 'boss.ended': 'Offline afternoon ended',
 });

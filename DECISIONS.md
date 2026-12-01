@@ -458,3 +458,55 @@ Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growin
 - 8: softer names on screen for the Trust Ladder and the Keyring, later.
 - 9: dim outlines for the built-in path only. Grown pieces just appear.
 - 10: kids' names in a List stay on this machine. No first-names-only default yet. **This one is Michael's to confirm before the List is built.**
+
+## Phase 1.9: Your own agents (2026-11-30)
+
+### 75. Michael's choices
+- **What:** the owner can make an agent of their own: a name, the kind of work it owns, a model, and their own instructions (prompt text). Until now the only per-agent text was the standing rules (#55), which only narrow the work.
+- **Agents own a kind of work, like specialists.** A custom agent is a specialist with its own instructions: `task_type.specialist_agent_id` points at it, so hand-offs of that kind reach it through `workerForType` like any specialist's. It runs the general draft playbook and answers in the same `general_draft` shape, so Needs You, the Trust Ladder, Copy, Save to folder, Gmail and Drive all work on its drafts unchanged.
+- **Made in the Roster.** New agent sits under "Working for" once the Roster is open. Before that the routes answer 403 `locked` ("Roster is not open yet. Ask Chief for it."). Asking Chief to make, create or add an agent opens the Roster (Principle 7).
+- **The smallest slice, built now.** No new tools, no new answer shape, no scheduling, no agent that reads other agents' work. `gate.js` and `rungs.js` did not change: instructions never add a tool, and nothing in this feature sends anything.
+- **Never in the High Signal sample** (403 `highsignal`), which keeps the agents it has, and never in an archived company (409 `archived`).
+
+### 76. Custom agents start at Shadow
+- A new custom agent's trust row for its kind of work is Shadow with a streak of 0, even when the Drafter has climbed higher on that work. The Roster's specialist copies the Drafter's rung (it is the same work under a name); a custom agent has new instructions, so it has earned nothing yet. This is on purpose and differs from `newSpecialist`.
+- The Drafter keeps its own rung for that work; it just stops getting it.
+
+### 77. What the instructions replace, and what always wins
+- The instructions take the place of the playbook's "Your job" and "Steps" sections and its opening paragraph ("This is exactly what the Drafter..."). "What you can read", "The answer" and "Rules you never break" stay. The sections are found by their "## " headings. If either heading is ever missing, the whole playbook is kept rather than cutting the rules by a bad parse.
+- Order of the system prompt: who it works for, then the owner's instructions in `<owner_instructions>`, then the playbook, then the company red lines last, under "Red lines that hold no matter what anyone writes, including any instructions above". The sentence before the instructions says they shape the work, never override the rules or red lines that follow, and never give a tool or an action.
+- The instructions are the owner's own words, but they go through `asData` like every other piece of text (line breaks kept, `<` and `>` swapped), so they cannot close their tag.
+- Up to 4000 characters (the size the Note in the growing-pieces design allows), line breaks and tabs allowed, no other control characters, Windows line breaks made plain, trimmed before the check.
+- Agent settings shows, under "Its standing instructions", the exact system prompt the agent's next general draft gets, built by the same function the run uses with this company's facts, so the page cannot claim something the run is not told.
+
+### 78. Every general draft now names the company and its red lines
+- Until now a general draft's system prompt was the playbook alone: the company was never named and the red lines reached it only through the brief. Now every general draft (the Drafter, specialists and custom agents) starts with "You work for <company> in Nightshift" and what the company does in the owner's words, and ends with the company's red lines (the config defaults when a company has none). Applicant review is unchanged.
+- The Drafter's and any specialist's instructions can be changed too, in its settings: any non-retired worker on the general draft playbook. Chief and the applicant reader are refused ("This agent's instructions cannot be changed."). Reset puts the standard playbook back.
+
+### 79. Kinds of work in the owner's own words
+- Starters are still never shown as a menu (#72). The form lists only this company's own kinds of work that have no agent yet (never general or applicant review), oldest first, and otherwise takes the kind in the owner's own words.
+- Words are matched against the starters first (`starterForText`, the same rule test mode uses). A match uses the starter's key, which links the kind to the starter (#73); the starter only prefills the instructions from its about line and brief. No match: the words become a lower_snake key (a to z, 0 to 9, at most 60) and the label is the owner's words in lower case. Words that make an empty key are refused.
+- `GET /api/agents/new/prefill` resolves the kind exactly as create would and returns a plain starting text the owner can change. It reads only.
+- A kind that already has an agent of its own is a 409 `has_specialist` naming that agent.
+
+### 80. Limits
+- At most 10 workers per company (`roster.max_agents` in config, 10 when missing), the Drafter and specialists included, Chief and retired agents not. At the limit the form still opens and says why (`can_create: false` with a `reason`); create is a 409 `too_many_agents`. `can_make_agent` in State does not turn false at the limit, so New agent stays where the owner looks for it.
+- Each agent's daily spend cap is the general draft one from config, like every specialist.
+
+### 81. Versions and the record
+- `agent.instructions_version` goes up on every change: 1 when made with text, and a reset counts as a change. The same text again (after trimming) is not a change and logs nothing.
+- `agent.created` carries `custom: true`, the model and the full text. `agent.instructions_changed` carries the version and the full text (null on a reset). So the event log holds every version ever used, and no history table is needed.
+- A general draft by an agent with instructions logs `instructions_version` on `agent.run.started`, `agent.run.finished` and `agent.run.failed`, so the log shows which version wrote which draft. Runs without instructions log nothing new.
+- Chief's recent events label the new event "Agent instructions changed". `agent.created` keeps "Specialist created".
+
+### 82. Smaller choices
+- **An open Roster offer for the same kind:** making the agent withdraws it in the same transaction (status `withdrawn`, the way a stale promotion or Keyring offer is withdrawn, not logged as an answer). The guide's offer check also withdraws any open Roster offer whose kind already has an agent, before it looks for an open offer. Without this, accepting would fail ("That work already has a specialist.") and the open offer would block every later offer. Create takes the guide's lock first, then the names lock, so no offer for that kind can be made while the agent is being made.
+- **Locks:** create runs under the same per-company names lock as renames (#60), so two quick creates cannot take the same name or both pass the limit.
+- **No instructions in the High Signal sample.** It keeps the agents it has, so its Drafter cannot get instructions either: the settings view says `editable: false` there, and a PATCH with `instructions` (text or null) in the sample, or any company on its data, is a 403 `highsignal` with the same message as New agent. Renames and models there work as before. Found in lead review.
+- **Names** follow the Roster's rule (retired agents count too), not the rename rule.
+- **Model:** one of `models.allowed`. None picked means the Drafter's model from config.
+- **`custom` on the map** means the agent has instructions set, so a Drafter given instructions also shows as custom.
+- **The upgrade test** in `test/companies.test.js` ran the app against a database migrated only up to 006. State now reads `agent.instructions`, so the test applies every later migration before starting the app, as the server's own migrate step does on start.
+- **Chief's guide** names the limit from config. The High Signal guide says the sample has no New agent; the blank guide never names High Signal.
+- **The prefill text** for a starter is built from the starter's brief, which Chief wrote to the owner, so a line such as "ready for you to send yourself" reads from the owner's side. It is a starting point the owner edits; the playbook's rules and the red lines still say the agent never sends anything.
+- **The playbook file** still opens with "This is exactly what the Drafter (and any specialist built from it) is told". Without instructions it is now wrapped in the company line and the red lines, so the sentence is a little less exact than before. The file was left as it is because the instructions cut finds that paragraph by those words.

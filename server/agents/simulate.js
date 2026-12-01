@@ -173,6 +173,8 @@ export function simulatedUnlock(text) {
   if (t.includes('scoreboard')) return 'scoreboard';
   if (t.includes('trust')) return 'trust_ladder';
   if (t.includes('specialist')) return 'roster';
+  // "Can I make an agent?", "a custom agent", "my own agent": the owner's own agent is in the Roster.
+  if (/\b(new|own|custom) agent\b|\b(make|create|add) an agent\b/.test(t)) return 'roster';
   // "Can you put this in my Gmail?", "connect my Google Drive": asking for Gmail and Drive.
   if (/\b(gmail|google|drive)\b/.test(t)) return 'google';
   // "Where are my drafts?", "show me all my drafts", "the drafts list": asking for the Drafts list.

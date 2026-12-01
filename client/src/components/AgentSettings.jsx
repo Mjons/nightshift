@@ -100,6 +100,12 @@ export default function AgentSettings({ agentId, version, onClose, onChanged }) 
               )}
             </section>
 
+            {a.instructions?.editable && (
+              <Instructions agent={a} busy={busy}
+                onSave={(text) => run(() => api.patchAgent(a.id, { instructions: text }), 'Instructions saved. They apply from its next run.')}
+                onReset={() => run(() => api.patchAgent(a.id, { instructions: null }), 'Back to the standard instructions. They apply from its next run.')} />
+            )}
+
             <section className="as-section" aria-label="Tools right now">
               <h3 className="field-label mono">Tools right now</h3>
               {a.tools.map((t) => (
@@ -244,6 +250,105 @@ function ModelField({ agent, models, busy, onSave }) {
         ))}
       </select>
       <p className="as-sub" id={hint}>Opus costs the most, Haiku the least. A change applies from its next run.</p>
+    </section>
+  );
+}
+
+// Its own instructions, for an agent you can give them to. Your own text, or the standard
+// instructions for its kind of work. Shown as plain text; editing opens a box with a counter.
+function Instructions({ agent, busy, onSave, onReset }) {
+  const ins = agent.instructions;
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const boxRef = useRef(null);
+  const id = useId();
+  const max = ins.max || 4000;
+
+  function start() {
+    setText(ins.text || '');
+    setConfirm(false);
+    setEditing(true);
+    // The caret goes to the end, where an addition usually goes.
+    requestAnimationFrame(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
+  }
+  async function save(e) {
+    e.preventDefault();
+    if (await onSave(text)) setEditing(false);
+  }
+
+  return (
+    <section className="as-section" aria-label="Instructions">
+      <div className="as-instr-head">
+        {editing ? (
+          <label className="field-label mono" htmlFor={id}>Instructions</label>
+        ) : (
+          <h3 className="field-label mono">Instructions</h3>
+        )}
+        {ins.version > 0 && <span className="as-item-meta mono as-instr-version">Version {ins.version}</span>}
+      </div>
+      {editing ? (
+        <form className="as-rule-form" onSubmit={save}>
+          <textarea
+            id={id}
+            ref={boxRef}
+            className="input as-input as-instr-input"
+            rows={10}
+            value={text}
+            maxLength={max}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setEditing(false);
+              }
+            }}
+          />
+          <div className={`field-hint ${text.length > max - 100 ? 'is-warn' : ''}`}>{text.length} / {max}</div>
+          <p className="as-sub">Your red lines always win over these instructions, and they never give it a tool it does not have.</p>
+          <div className="as-actions">
+            <button type="submit" className="btn btn-secondary btn-small" disabled={busy || !text.trim()}>Save instructions</button>
+            <button type="button" className="btn-link mono" onClick={() => setEditing(false)}>Cancel</button>
+          </div>
+        </form>
+      ) : (
+        <>
+          {ins.custom ? (
+            <div className="as-playbook-text as-instr-text">{ins.text}</div>
+          ) : (
+            <p className="as-sub">It uses the standard instructions for its kind of work.</p>
+          )}
+          {!confirm && (
+            <div className="as-actions">
+              <button type="button" className="btn-link mono as-add" onClick={start} disabled={busy}>Edit</button>
+              {ins.custom && (
+                <button type="button" className="btn-link mono as-add" onClick={() => setConfirm(true)} disabled={busy}>
+                  Use the standard instructions
+                </button>
+              )}
+            </div>
+          )}
+          {confirm && (
+            <div className="as-confirm" role="group" aria-label="Confirm going back to the standard instructions">
+              <p className="as-sub">
+                Go back to the standard instructions for its kind of work? Your own text stops being used from its next run.
+              </p>
+              <div className="as-actions">
+                <button type="button" className="btn btn-secondary btn-small" disabled={busy}
+                  onClick={async () => { if (await onReset()) setConfirm(false); }}>
+                  Use the standard instructions
+                </button>
+                <button type="button" className="btn-link mono" onClick={() => setConfirm(false)}>Cancel</button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }

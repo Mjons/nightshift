@@ -10,6 +10,7 @@ import Thread from './components/Thread.jsx';
 import Activity from './components/Activity.jsx';
 import Drafts from './components/Drafts.jsx';
 import AgentSettings from './components/AgentSettings.jsx';
+import NewAgent from './components/NewAgent.jsx';
 import SpendCounter from './components/SpendCounter.jsx';
 import LoadMap from './components/LoadMap.jsx';
 import Scoreboard from './components/Scoreboard.jsx';
@@ -55,6 +56,7 @@ function visibleAgents(state, items) {
   return agents.filter(
     (a) =>
       a.specialist ||
+      a.custom ||
       a.status === 'running' ||
       (a.tasks_done || 0) > 0 ||
       (a.rungs || []).some((r) => r.streak > 0 || (r.rung && r.rung !== 'shadow')) ||
@@ -64,6 +66,9 @@ function visibleAgents(state, items) {
       (!a.specialist && !a.type && drafterWork),
   );
 }
+
+// May the owner make their own agent? The one place State is read for it (the work slice, beside `agents`).
+const canMakeAgent = (state) => state?.can_make_agent === true;
 
 const GATE_STAGES = new Set(['setup', 'login']);
 const CLAUDE_AUTO_KEY = 'ns_claude_panel_auto';
@@ -91,7 +96,7 @@ export default function App() {
   const [openItemId, setOpenItemId] = useState(null);
   const [openItem, setOpenItem] = useState(null);
   const [viewBrief, setViewBrief] = useState(null);
-  const [drawer, setDrawer] = useState(null); // 'thread' | 'activity' | 'drafts' | 'agent' | null
+  const [drawer, setDrawer] = useState(null); // 'thread' | 'activity' | 'drafts' | 'agent' | 'new_agent' | null
   const [agentId, setAgentId] = useState(null); // whose settings the 'agent' drawer shows
   const [inboxDuringReview, setInboxDuringReview] = useState(false);
   const [holdBrief, setHoldBrief] = useState(null);
@@ -119,6 +124,13 @@ export default function App() {
     }
     setAgentId(id);
     setDrawer('agent');
+  }, []);
+  // New agent opens in the same place, one panel at a time. Pressing it again closes it.
+  const closeNewAgent = useCallback(() => {
+    setDrawer((d) => (d === 'new_agent' ? null : d));
+  }, []);
+  const toggleNewAgent = useCallback(() => {
+    setDrawer((d) => (d === 'new_agent' ? null : 'new_agent'));
   }, []);
 
   const chiefRef = useRef(null);
@@ -527,6 +539,18 @@ export default function App() {
   // The Drafts list: no link on screen until the module is unlocked.
   const draftsUnlocked = state.modules?.drafts === 'unlocked';
 
+  const makeAgent = canMakeAgent(state);
+  // A new agent: fetch the map again, then open its settings where the form was.
+  const agentCreated = async (id) => {
+    await refresh();
+    if (id) {
+      setAgentId(id);
+      setDrawer('agent');
+    } else {
+      setDrawer(null);
+    }
+  };
+
   const drawerNode =
     drawer === 'thread' ? (
       <Thread messages={messages} onClose={() => setDrawer(null)} onOpenBrief={openBrief} />
@@ -536,6 +560,8 @@ export default function App() {
       <Drafts version={version} openId={openItemId} onOpen={openItemById} onClose={() => setDrawer(null)} />
     ) : drawer === 'agent' && agentId ? (
       <AgentSettings key={agentId} agentId={agentId} version={version} onClose={closeAgent} onChanged={refresh} />
+    ) : drawer === 'new_agent' && makeAgent ? (
+      <NewAgent onClose={closeNewAgent} onCreated={agentCreated} />
     ) : null;
 
   // Activity is worth a look only once the owner has answered and things started happening.
@@ -635,6 +661,9 @@ export default function App() {
           onOfferDone={refresh}
           openAgentId={openAgentId}
           onOpenAgent={openAgent}
+          canMakeAgent={makeAgent}
+          newAgentOpen={drawer === 'new_agent'}
+          onNewAgent={toggleNewAgent}
         />
         {rightZone && <div className="panel zone zone-right">{rightZone}</div>}
       </main>

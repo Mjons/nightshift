@@ -101,6 +101,16 @@ export const api = {
   removeAgentLesson: (id, index, text) => request('POST', `/api/agents/${encodeURIComponent(id)}/lessons/remove`, { index, text }),
   demoteAgent: (id, typeKey) =>
     request('POST', `/api/agents/${encodeURIComponent(id)}/trust/${encodeURIComponent(typeKey)}/demote`),
+  // Your own agents, made in Roster. `fields` = { type_key } or { kind } (the owner's words).
+  newAgentForm: () => request('GET', '/api/agents/new'),
+  newAgentPrefill: (fields) => {
+    const p = new URLSearchParams();
+    if (fields.type_key) p.set('type_key', fields.type_key);
+    else p.set('kind', fields.kind || '');
+    return request('GET', `/api/agents/new/prefill?${p.toString()}`);
+  },
+  // agent = { name, type_key? | kind?, model, instructions }. Answers with the new agent's settings view.
+  createAgent: (agent) => request('POST', '/api/agents', agent),
   keyring: () => request('GET', '/api/keyring'),
   revokeGrant: (id) => request('POST', `/api/keyring/${encodeURIComponent(id)}/revoke`),
 
