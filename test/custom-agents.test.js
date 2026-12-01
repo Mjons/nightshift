@@ -25,7 +25,6 @@ let server;
 let base;
 let m;
 let savedDefault;
-let savedMax;
 const ids = {};
 
 // ---- fake runner ---------------------------------------------------------------------------
@@ -109,7 +108,6 @@ before(async () => {
   m.runs.setRunner(fakeRunner);
   savedDefault = m.config.company_defaults.workspace_dir;
   m.config.company_defaults.workspace_dir = DEFAULT_WS;
-  savedMax = m.config.roster;
   server = http.createServer(m.app.createApp());
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
@@ -118,7 +116,6 @@ before(async () => {
 after(async () => {
   m.runs.setRunner(null);
   m.config.company_defaults.workspace_dir = savedDefault;
-  m.config.roster = savedMax;
   await m.background.settled();
   m.sse.closeStreams();
   server.closeAllConnections();
@@ -205,7 +202,7 @@ test('GET /api/agents/new: open kinds of work oldest first, never general or app
   ]);
   assert.deepEqual(r.body.models.map((x) => x.id), m.config.models.allowed.map((x) => x.id));
   assert.equal(r.body.default_model, m.config.agents['general-draft'].model);
-  assert.deepEqual(r.body.limits, { name_max: 24, instructions_max: 4000, kind_max: 60, agents_max: 10, agents_now: 1 });
+  assert.deepEqual(r.body.limits, { name_max: 24, instructions_max: 4000, kind_max: 60 });
 });
 
 test('prefill: a starter kind, a kind of the owner\'s own words, an existing kind; creates nothing', async () => {
@@ -364,25 +361,24 @@ test('create refusals: reserved kinds, a kind with its own agent, names, models,
   ids.rory = r.body.agent.id;
 });
 
-test('at most 10 workers (config roster.max_agents): can_create false with a reason, and 409 too_many_agents', async () => {
-  const n = (await one(`select count(*)::int as n from agent where company_id = $1 and kind = 'worker' and not retired`, [ids.cid])).n;
-  m.config.roster = { max_agents: n };
+test('no limit on how many agents a company has (decision 83): an 11th and 12th agent are made', async () => {
+  const workers = async () => (await one(`select count(*)::int as n from agent where company_id = $1 and kind = 'worker' and not retired`, [ids.cid])).n;
+  const kinds = ['kit orders', 'pitch bookings', 'coach rotas', 'parent notes', 'trophy lists', 'snack runs',
+    'bus trips', 'photo days', 'raffle prizes', 'ref schedules', 'banner designs', 'water bottles'];
+  let made = 0;
+  for (const kind of kinds) {
+    if ((await workers()) >= 12) break;
+    const r = await api('POST', '/api/agents', { name: `Helper ${String.fromCharCode(65 + made)}`, kind, instructions: `Handle ${kind}.` });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    made += 1;
+  }
+  assert.ok((await workers()) >= 12, 'more than 10 workers');
   const view = (await api('GET', '/api/agents/new')).body;
-  assert.equal(view.can_create, false);
-  assert.match(view.reason, new RegExp(`has ${n} agents, the most it can have`));
-  assert.equal(view.limits.agents_max, n);
-  assert.equal(view.limits.agents_now, n);
-  const r = await api('POST', '/api/agents', { name: 'Extra', kind: 'kit orders', instructions: 'Count the kit.' });
-  assert.equal(r.status, 409);
-  assert.equal(r.body.error, 'too_many_agents');
-  assert.equal((await state()).can_make_agent, true, 'New agent stays; the form says why');
-  m.config.roster = { max_agents: n + 1 };
-  assert.equal((await api('GET', '/api/agents/new')).body.can_create, true);
-  m.config.roster = savedMax;
-  assert.equal((await api('GET', '/api/agents/new')).body.limits.agents_max, 10, 'config value');
-  m.config.roster = undefined;
-  assert.equal((await api('GET', '/api/agents/new')).body.limits.agents_max, 10, 'default when missing');
-  m.config.roster = savedMax;
+  assert.equal(view.can_create, true);
+  assert.equal(view.reason, null);
+  assert.equal(view.limits.agents_max, undefined);
+  assert.equal(view.limits.agents_now, undefined);
+  assert.equal((await state()).can_make_agent, true);
 });
 
 test('an open Roster offer for that kind is withdrawn when the owner makes its agent', async () => {
@@ -603,11 +599,11 @@ test('Chief knows: asking to make an agent counts as asking for the Roster', () 
   const chat = m.prompts.buildPrompts({ purpose: 'chief_chat', input: { template: 'blank', text: 'hi', context: {} } }).systemPrompt;
   assert.match(chat, /roster: the Roster: specialists, agents given one kind of work and a name, and making the owner's own agent/);
   assert.match(chat, /Asking to make, create or add an agent, or for an agent of their own, is asking for roster/);
-  const blank = m.guide.chiefGuide({ highsignal: false, maxAgents: 10 });
+  const blank = m.guide.chiefGuide({ highsignal: false });
   assert.match(blank, /New agent under Working for makes an agent of the owner's own/);
   assert.match(blank, /It starts at Shadow/);
   assert.match(blank, /red lines and the permission checks always win over its instructions/);
-  assert.match(blank, /at most 10 agents besides Chief/);
+  assert.doesNotMatch(blank, /at most \d+ agents/, 'no agent limit');
   assert.doesNotMatch(blank, /High Signal/);
   assert.match(m.guide.chiefGuide({ highsignal: true }), /The High Signal sample has no New agent/);
   assert.doesNotMatch(blank, EM_DASH);

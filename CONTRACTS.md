@@ -864,7 +864,7 @@ Everything above still holds. Rules live in `AGENTS.md`. The why is in DECISIONS
 
 ## A.1 Data and config
 - Migration `011_agent_instructions.sql`: `agent.instructions text` (null = the standard playbook; else 1 to 4000 characters, a check), `agent.instructions_version integer not null default 0` (up by one on every change; 1 when made with text). `agent` is already granted, so no new grants.
-- Config `roster.max_agents` (10; 10 when missing): the most non-retired workers per company, the Drafter and specialists included, Chief not.
+- No limit on how many agents a company has (DECISIONS 83).
 - Instructions: text, trimmed, 1 to 4000 characters, line breaks and tabs allowed, no other control characters; `\r\n` becomes `\n`.
 
 ## A.2 Routes (session, `X-Nightshift` on writes, every query by the session's company)
@@ -874,7 +874,7 @@ Errors are the normal `{ error, message }` shape with plain messages. Every rout
 | --- | --- | --- |
 | GET `/api/agents/new` | | NewAgentForm (A.3) |
 | GET `/api/agents/new/prefill` | `?type_key=<key>` or `?kind=<owner words>` (exactly one) | `{ type_key, type_label, starter: boolean, instructions }`. Reads only. 400 neither or both, words empty, over 60 characters or making no key, an unknown `type_key`, `general` or `applicant_review`; 409 `has_specialist` |
-| POST `/api/agents` | `{ name, type_key?, kind?, model?, instructions }` (exactly one of `type_key` and `kind`; nothing else) | 201 AgentSettings (S.3) of the new agent; 400 as for prefill, a bad or taken name (the Roster's rule), a model not on `models.allowed`, bad instructions; 409 `has_specialist`, `too_many_agents` |
+| POST `/api/agents` | `{ name, type_key?, kind?, model?, instructions }` (exactly one of `type_key` and `kind`; nothing else) | 201 AgentSettings (S.3) of the new agent; 400 as for prefill, a bad or taken name (the Roster's rule), a model not on `models.allowed`, bad instructions; 409 `has_specialist` |
 | PATCH `/api/agents/:id` | adds `instructions`: text sets them, `null` resets to the standard playbook | AgentSettings. Only non-retired workers on the `general-draft` playbook (the Drafter, specialists, custom agents); otherwise 400 "This agent's instructions cannot be changed." The same text again, or null when already null, changes and logs nothing. |
 
 Kind of work for `kind` (prefill and create resolve it the same way): the words tidied (single spaces, lower case, at most 60), then `starterForText(words)`. A match uses the starter's key (and so links the starter, T.4); otherwise the key is the words as lower_snake (`a-z0-9_`, at most 60). The label is the company's own label for that key when it has one, else the starter's, else the words. Create then calls `ensureTaskType(client, companyId, key, label)`.
@@ -883,12 +883,12 @@ Prefill `instructions`: plain lines, no headings or markdown. For a starter: "Yo
 
 ## A.3 NewAgentForm
 ```js
-{ can_create: boolean,                 // false at roster.max_agents
-  reason: string | null,               // plain words when can_create is false
+{ can_create: boolean,                 // always true: no limit on agents (DECISIONS 83)
+  reason: string | null,               // always null
   kinds: [{ type_key, type_label }],   // this company's kinds with no specialist, never general or applicant_review, oldest first
   models: [{ id, label }],             // models.allowed
   default_model: string,               // config agents['general-draft'].model
-  limits: { name_max: 24, instructions_max: 4000, kind_max: 60, agents_max, agents_now } }
+  limits: { name_max: 24, instructions_max: 4000, kind_max: 60 } }
 ```
 
 ## A.4 What create does (one transaction)

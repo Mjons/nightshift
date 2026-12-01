@@ -18,7 +18,7 @@ import { checkSpend } from './spend.js';
 import { chiefSearch } from './chat.js';
 import {
   checkName, NAME_MAX, KIND_MAX, INSTRUCTIONS_MAX, bindSpecialist, checkCanMakeAgent, checkInstructions,
-  countWorkers, maxAgents, resolveKind, startingInstructions, HIGHSIGNAL_AGENTS_MESSAGE,
+  resolveKind, startingInstructions, HIGHSIGNAL_AGENTS_MESSAGE,
 } from './roster.js';
 import { demoteByOwner, sampleEvery } from './trust.js';
 import { actionLabel } from './actions.js';
@@ -314,17 +314,16 @@ export async function newAgentView(companyId) {
   const company = await getCompanyById(companyId);
   const client = { query };
   await checkCanMakeAgent(client, company);
-  const [kinds, agentsNow] = await Promise.all([openKinds(client, companyId), countWorkers(client, companyId)]);
-  const max = maxAgents();
-  const full = agentsNow >= max;
+  const kinds = await openKinds(client, companyId);
+  // No limit on how many agents a company has (decision 83). can_create and reason stay for the form.
   return {
-    can_create: !full,
-    reason: full ? `This company has ${agentsNow} agents, the most it can have.` : null,
+    can_create: true,
+    reason: null,
     kinds,
     models: allowedModels(),
     default_model: defaultModel(),
     limits: {
-      name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX, agents_max: max, agents_now: agentsNow,
+      name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX,
     },
   };
 }
@@ -359,10 +358,6 @@ export async function createCustomAgent({ companyId, memberId, name, typeKey, ki
     await client.query('select pg_advisory_xact_lock(hashtext($1))', ['agent_names:' + companyId]);
     const company = await getCompanyById(companyId, client);
     await checkCanMakeAgent(client, company);
-    const count = await countWorkers(client, companyId);
-    if (count >= maxAgents()) {
-      throw conflict('too_many_agents', `This company has ${count} agents, the most it can have.`);
-    }
 
     const kindOf = await resolveKind(client, companyId, { typeKey, kind }, { lock: true });
     const cleanName = await checkName(client, companyId, name, null, { empty: 'Give your agent a name.' });

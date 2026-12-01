@@ -136,7 +136,6 @@ const isUuid = (v) => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f
 
 export const KIND_MAX = 60;
 export { INSTRUCTIONS_MAX };
-const DEFAULT_MAX_AGENTS = 10;
 /** Kinds of work that can never have an agent of the owner's own: the Drafter's and the sample's. */
 const RESERVED = new Set([GENERAL_TYPE, APPLICANT_TYPE]);
 const TYPE_KEY = /^[a-z0-9_]{1,60}$/;
@@ -145,19 +144,6 @@ const TEXT_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
 
 /** Why the High Signal sample answers 403 highsignal to making an agent or changing instructions. */
 export const HIGHSIGNAL_AGENTS_MESSAGE = 'The High Signal sample keeps the agents it has. Make your own agents in a company of your own.';
-
-/** The most non-retired workers a company may have (config roster.max_agents, default 10). */
-export function maxAgents() {
-  const n = Number(config.roster?.max_agents);
-  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MAX_AGENTS;
-}
-
-/** Non-retired workers in the company: the Drafter, specialists and the owner's own agents. */
-export async function countWorkers(client, companyId) {
-  const { rows: [r] } = await client.query(
-    `select count(*)::int as n from agent where company_id = $1 and kind = 'worker' and not retired`, [companyId]);
-  return r.n;
-}
 
 /** True when the Roster is open for the company. */
 export async function rosterOpen(client, companyId) {

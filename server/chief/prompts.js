@@ -204,7 +204,6 @@ function chatSystem(input) {
       : typeof input?.web_search === 'boolean' ? input.web_search : null,
     models: (Array.isArray(config?.models?.allowed) ? config.models.allowed : []).map((m) => m && m.label),
     google: googleFacts(input?.google),
-    maxAgents: Number(config?.roster?.max_agents) || 10,
   });
   return `${guide}
 
