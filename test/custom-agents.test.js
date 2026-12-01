@@ -446,7 +446,7 @@ test('PATCH instructions: change bumps the version and logs the full text; the s
   assert.equal(both.body.agent.instructions.version, 4);
 });
 
-test('the Drafter can have instructions too; Chief and the applicant reader cannot', async () => {
+test('the Drafter can have instructions too; Chief, the applicant reader and anything in the High Signal sample cannot', async () => {
   const drafter = await api('GET', `/api/agents/${ids.drafter}`);
   assert.deepEqual(drafter.body.agent.instructions, { editable: true, custom: false, text: null, version: 0, max: 4000 });
   const set = await api('PATCH', `/api/agents/${ids.drafter}`, { instructions: 'Use British spelling.' });
@@ -461,12 +461,25 @@ test('the Drafter can have instructions too; Chief and the applicant reader cann
   assert.equal(c.body.message, "This agent's instructions cannot be changed.");
   assert.equal((await api('PATCH', `/api/agents/${ids.chief}`, { instructions: null })).status, 400);
 
+  // The High Signal sample keeps the agents it has: no instructions there, not even for its Drafter.
   await switchTo(ids.hs);
-  const reader = await api('PATCH', `/api/agents/${ids.reader}`, { instructions: 'Be bold.' });
-  assert.equal(reader.status, 400);
-  assert.equal(reader.body.message, "This agent's instructions cannot be changed.");
-  assert.equal((await api('GET', `/api/agents/${ids.reader}`)).body.agent.instructions.editable, false);
-  assert.equal((await agentRow(ids.reader)).instructions, null);
+  const hsDrafter = (await one(`select id from agent where company_id = $1 and playbook = 'general-draft' and not retired`, [ids.hs])).id;
+  const hsEvents = (await eventsIn(ids.hs, 'agent.instructions_changed')).length;
+  for (const id of [hsDrafter, ids.reader]) {
+    assert.equal((await api('GET', `/api/agents/${id}`)).body.agent.instructions.editable, false);
+    for (const instructions of ['Be bold.', null]) {
+      const r = await api('PATCH', `/api/agents/${id}`, { instructions });
+      assert.equal(r.status, 403);
+      assert.equal(r.body.error, 'highsignal');
+      assert.equal(r.body.message, 'The High Signal sample keeps the agents it has. Make your own agents in a company of your own.');
+    }
+    const row = await agentRow(id);
+    assert.equal(row.instructions, null);
+    assert.equal(row.instructions_version, 0);
+  }
+  assert.equal((await eventsIn(ids.hs, 'agent.instructions_changed')).length, hsEvents, 'nothing logged');
+  // A rename there still works: only instructions are refused.
+  assert.equal((await api('PATCH', `/api/agents/${hsDrafter}`, { name: 'Drafter' })).status, 200);
   // Another company's agent is a 404.
   assert.equal((await api('PATCH', `/api/agents/${ids.penny}`, { instructions: 'Hi.' })).status, 404);
   await switchTo(ids.cid);

@@ -502,6 +502,7 @@ Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growin
 ### 82. Smaller choices
 - **An open Roster offer for the same kind:** making the agent withdraws it in the same transaction (status `withdrawn`, the way a stale promotion or Keyring offer is withdrawn, not logged as an answer). The guide's offer check also withdraws any open Roster offer whose kind already has an agent, before it looks for an open offer. Without this, accepting would fail ("That work already has a specialist.") and the open offer would block every later offer. Create takes the guide's lock first, then the names lock, so no offer for that kind can be made while the agent is being made.
 - **Locks:** create runs under the same per-company names lock as renames (#60), so two quick creates cannot take the same name or both pass the limit.
+- **No instructions in the High Signal sample.** It keeps the agents it has, so its Drafter cannot get instructions either: the settings view says `editable: false` there, and a PATCH with `instructions` (text or null) in the sample, or any company on its data, is a 403 `highsignal` with the same message as New agent. Renames and models there work as before. Found in lead review.
 - **Names** follow the Roster's rule (retired agents count too), not the rename rule.
 - **Model:** one of `models.allowed`. None picked means the Drafter's model from config.
 - **`custom` on the map** means the agent has instructions set, so a Drafter given instructions also shows as custom.

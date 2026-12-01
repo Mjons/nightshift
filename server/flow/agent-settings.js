@@ -13,12 +13,12 @@ import { config, agentConfig } from '../config.js';
 import { logEvent } from '../events/log.js';
 import { now } from '../clock.js';
 import { HttpError, badRequest, conflict, notFound } from '../routes/http.js';
-import { getCompanyById, companyFolder, isHighSignal } from './company.js';
+import { getCompanyById, companyFolder, isHighSignal, usesSampleData } from './company.js';
 import { checkSpend } from './spend.js';
 import { chiefSearch } from './chat.js';
 import {
   checkName, NAME_MAX, KIND_MAX, INSTRUCTIONS_MAX, bindSpecialist, checkCanMakeAgent, checkInstructions,
-  countWorkers, maxAgents, resolveKind, startingInstructions,
+  countWorkers, maxAgents, resolveKind, startingInstructions, HIGHSIGNAL_AGENTS_MESSAGE,
 } from './roster.js';
 import { demoteByOwner, sampleEvery } from './trust.js';
 import { actionLabel } from './actions.js';
@@ -188,7 +188,8 @@ export async function agentSettings(companyId, agentId) {
     try { text = loadPlaybook(agent.playbook, 'general-draft'); } catch { text = ''; }
     playbook = { title: 'Its standing instructions', text };
   }
-  const instructionsEditable = canHaveInstructions(agent);
+  // The High Signal sample keeps the agents it has: no instructions there, not even for its Drafter.
+  const instructionsEditable = canHaveInstructions(agent) && !isHighSignal(company);
 
   const lessons = (Array.isArray(agent.lessons) ? agent.lessons : [])
     .map((text, index) => ({ index, text }))
@@ -272,6 +273,10 @@ export async function updateAgent({ companyId, memberId, agentId, name, model, i
       }
     }
     if (instructions !== undefined) {
+      const company = await getCompanyById(companyId, client);
+      if (isHighSignal(company) || (await usesSampleData(company, client))) {
+        throw new HttpError(403, 'highsignal', HIGHSIGNAL_AGENTS_MESSAGE);
+      }
       if (!canHaveInstructions(agent)) throw badRequest("This agent's instructions cannot be changed.");
       const next = instructions === null ? null : checkInstructions(instructions);
       const current = typeof agent.instructions === 'string' ? agent.instructions : null;

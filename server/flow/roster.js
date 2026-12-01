@@ -143,6 +143,9 @@ const TYPE_KEY = /^[a-z0-9_]{1,60}$/;
 // Typed text may keep line breaks and tabs; nothing else below a space.
 const TEXT_CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/;
 
+/** Why the High Signal sample answers 403 highsignal to making an agent or changing instructions. */
+export const HIGHSIGNAL_AGENTS_MESSAGE = 'The High Signal sample keeps the agents it has. Make your own agents in a company of your own.';
+
 /** The most non-retired workers a company may have (config roster.max_agents, default 10). */
 export function maxAgents() {
   const n = Number(config.roster?.max_agents);
@@ -170,7 +173,7 @@ export async function rosterOpen(client, companyId) {
 export async function checkCanMakeAgent(client, company) {
   if (!company) throw new HttpError(404, 'not_found', 'Not found.');
   if (isHighSignal(company) || (await usesSampleData(company, client))) {
-    throw new HttpError(403, 'highsignal', 'The High Signal sample keeps the agents it has. Make your own agents in a company of your own.');
+    throw new HttpError(403, 'highsignal', HIGHSIGNAL_AGENTS_MESSAGE);
   }
   if (company.archived_at) throw conflict('archived', 'This company is archived. Restore it first.');
   if (!(await rosterOpen(client, company.id))) throw new HttpError(403, 'locked', 'Roster is not open yet. Ask Chief for it.');
