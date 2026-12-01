@@ -31,8 +31,24 @@ export function safeZone(tz) {
   }
 }
 
-const lockGuide = (client, companyId) =>
+export const lockGuide = (client, companyId) =>
   client.query('select pg_advisory_xact_lock(hashtext($1))', ['guide:' + companyId]);
+
+/**
+ * Withdraws open Roster offers whose kind of work already has an agent of its own. Withdrawn, like
+ * a stale promotion or Keyring offer: never answered, so it is not logged as an answer.
+ * -> the withdrawn offer ids.
+ */
+export async function withdrawStaleRosterOffers(client, companyId) {
+  const { rows } = await client.query(
+    `update offer o set status = 'withdrawn'
+       from task_type t
+      where o.company_id = $1 and o.status = 'open' and o.module = 'roster'
+        and t.company_id = o.company_id and t.key = o.subject->>'type'
+        and t.specialist_agent_id is not null
+      returning o.id`, [companyId]);
+  return rows.map((r) => r.id);
+}
 
 /** Loads the event rows the framework's rules read, up to `now`. */
 async function loadEvents(client, companyId, unlocks, now, tz) {
@@ -97,6 +113,11 @@ export async function evaluate(company, opts = {}) {
                            where p.company_id = o.company_id and p.state = 'blocked'
                              and p.agent_id = (o.subject->>'agent_id')::uuid
                              and p.action = o.subject->>'action')`, [company.id]);
+
+    // A Roster offer goes stale once its kind of work has an agent of its own (Phase 1.9: the owner
+    // can make one in the Roster without the offer). Accepting it would only fail, and an open
+    // offer blocks every later one.
+    await withdrawStaleRosterOffers(client, company.id);
 
     const { rows: open } = await client.query(
       `select 1 from offer where company_id = $1 and status = 'open' limit 1`, [company.id]);

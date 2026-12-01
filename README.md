@@ -41,7 +41,7 @@ Nothing new shows on day 1. From day 2, Chief makes at most one offer a day, and
 
 1. **Load Map.** Everything still on you, sorted into keep or hand off. Hand an item off and the Drafter writes a first draft.
 2. **Drafts.** After four finished drafts (approved as is or with your edits): one list of every draft, with search and filters. A Drafts link appears in the header.
-3. **Roster.** After five hand-offs of one kind, you name a specialist for it.
+3. **Roster.** After five hand-offs of one kind, you name a specialist for it. Once the Roster is open, New agent under "Working for" makes an agent of your own: a name, the kind of work it owns in your own words, a model and your own instructions. It starts at Shadow, and the red lines always win over its instructions (not in the High Signal sample).
 4. **Trust Ladder.** Five untouched approvals in a row earns a promotion: Shadow, Co-pilot, Solo, Silent. One edit or send-back drops a rung.
 5. **Keyring.** From Co-pilot up, an agent can ask to mark an applicant reviewed. The first time that needs access, Chief asks you for a scoped grant (status only, 7 days). Agents never hold the login; Nightshift does the change itself.
 6. **Scoreboard.** After seven active days: the week's score and your first afternoon offline.

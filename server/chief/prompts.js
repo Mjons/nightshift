@@ -23,7 +23,7 @@ const RED_LINES_HIGHSIGNAL = [
 const MODULES = [
   ['load_map', 'the Load Map: everything still on the owner, sorted into keep or hand off'],
   ['drafts', 'the Drafts list: every draft the agents wrote, in one place, with search. Asking where the drafts are, or to see all drafts, counts as asking for it'],
-  ['roster', 'the Roster: specialists, agents given one kind of work and a name'],
+  ['roster', "the Roster: specialists, agents given one kind of work and a name, and making the owner's own agent with the owner's own instructions. Asking to make, create or add an agent counts as asking for it"],
   ['trust_ladder', 'the Trust Ladder: letting an agent do more on its own as it earns it'],
   ['keyring', 'the Keyring: time-limited keys that let an agent do one outward action'],
   ['scoreboard', 'the Scoreboard: how much work moved off the owner this week'],
@@ -65,7 +65,7 @@ export function asData(v, max = 2000) {
 }
 
 /** One line, as data: no line breaks, no tags. */
-function line(v, max = 300) {
+export function line(v, max = 300) {
   return asData(String(v ?? '').replace(/\s+/g, ' ').trim(), max);
 }
 
@@ -204,6 +204,7 @@ function chatSystem(input) {
       : typeof input?.web_search === 'boolean' ? input.web_search : null,
     models: (Array.isArray(config?.models?.allowed) ? config.models.allowed : []).map((m) => m && m.label),
     google: googleFacts(input?.google),
+    maxAgents: Number(config?.roster?.max_agents) || 10,
   });
   return `${guide}
 
@@ -227,7 +228,7 @@ Put your reply in "reply".
 
 Set "unlock_request" to one of these modules only when the owner plainly asks to see or use it now:
 ${modules}
-Otherwise set it to "none". Do not set it when they only mention a module or ask what it is. Asking where their drafts are, to see all their drafts, or to find an old draft is asking for drafts: set it to "drafts". Asking to put a draft in Gmail or Drive, or to connect Google, Gmail or Drive, is asking for google: set it to "google". When you set it, the reply can say you are opening it.`;
+Otherwise set it to "none". Do not set it when they only mention a module or ask what it is. Asking where their drafts are, to see all their drafts, or to find an old draft is asking for drafts: set it to "drafts". Asking to put a draft in Gmail or Drive, or to connect Google, Gmail or Drive, is asking for google: set it to "google". Asking to make, create or add an agent, or for an agent of their own, is asking for roster: set it to "roster". When you set it, the reply can say you are opening it.`;
 }
 
 function loadMapSystem(input) {
