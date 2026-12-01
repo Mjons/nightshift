@@ -325,7 +325,9 @@ test('asking for new work opens the Load Map: simulated words and Chief\'s chat 
   assert.match(sys, /If the Load Map is locked, open it for them: set "unlock_request" to "load_map"/);
   assert.match(sys, /Never tell them to ask for it again/);
   assert.match(sys, /While the Load Map is locked, asking for new work to be done, drafted, set up or handed off/);
-  assert.doesNotMatch(sys, /next step is to ask for it by name/);
+  assert.doesNotMatch(sys, /ask for it by name/, 'no leftover of the old step, in the rules or the guide');
+  assert.match(sys, /If the Load Map is still locked, asking Chief for new work opens it straight away/);
+  assert.equal(simulatedUnlock('Can you do anything about it?'), null);
   assert.match(sys, /Asking for new work to be done or handed off opens the Load Map the same way/);
 });
 
