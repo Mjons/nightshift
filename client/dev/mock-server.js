@@ -49,10 +49,17 @@
 //                           offer open | the piece open, not connected | connected as coach@example.com |
 //                           Google asking to sign in again. Connect goes to a fake Google page in the mock.
 //                           The High Signal sample never shows anything Google.
+//   MOCK_MAKE_AGENT=1       your own agents (Roster): "New agent" under Working for in any company, the High
+//                           Signal sample too (the real server refuses it there). full: the button shows but
+//                           the form says the company has as many agents as it can have. Without the switch
+//                           it shows once Roster is open in a company that is not the High Signal sample.
+//                           Try it with MOCK_START=p1-agents MOCK_MAKE_AGENT=1. Words with "social",
+//                           "invoice" or "customer" match a starter; words with "applicant" name work a
+//                           specialist already owns (the 409 line).
 //
 // The same switches work at runtime without a restart:
 //   POST /__mock/reset?start=p1-day3&error=1&cap=1&warning=1&phase0=1&devclock=0&claude=not_signed_in&win=1
-//                     &companies=1&cap=total&totalcap=10&max=2&exportfail=1&google=connected
+//                     &companies=1&cap=total&totalcap=10&max=2&exportfail=1&google=connected&makeagent=1
 // A scenario seeds the session too: GET /__mock/go?start=p1-day3 sets the cookie and redirects to /.
 // Requests are logged to stdout so the client's calls can be checked against the contract.
 
@@ -270,6 +277,10 @@ function dayKeyOf(day) {
   return localKey(db.p1.baseMs + (day - 1) * DAY_MS);
 }
 
+function makeAgentMode(v) {
+  return v === 'full' ? 'full' : v === '1' || v === true || v === 'on' ? 'on' : false;
+}
+
 function capMode(v) {
   return v === 'total' ? 'total' : v === '1' || v === true || v === 'company' ? 'company' : false;
 }
@@ -291,6 +302,7 @@ function reset(opts = {}) {
     win: opts.win ?? process.env.MOCK_WIN === '1',
     exportFail: opts.exportFail ?? process.env.MOCK_EXPORT_FAIL === '1',
     google: GOOGLE_MODES.includes(opts.google ?? process.env.MOCK_GOOGLE) ? (opts.google ?? process.env.MOCK_GOOGLE) : 'off',
+    makeAgent: makeAgentMode(opts.makeAgent ?? process.env.MOCK_MAKE_AGENT),
   };
   if (flags.google !== 'off') flags.companies = true;
   companies = [];
@@ -597,7 +609,8 @@ function settingsView(a) {
       spend: { today_usd: Math.round(done * 0.07 * 100) / 100, cap_usd: 5 },
       red_lines: db.company.red_lines,
       red_lines_where: 'Change them on a brief card: open a brief from the map and press Edit red lines.',
-      playbook: chief ? { title: 'How Chief works', text: MOCK_PLAYBOOK.chief } : { title: 'Its standing instructions', text: MOCK_PLAYBOOK.worker },
+      playbook: chief ? { title: 'How Chief works', text: MOCK_PLAYBOOK.chief } : { title: 'Its standing instructions', text: mockFullText(a) },
+      instructions: mockInstructionsView(a),
       rules: db.rules
         .filter((r) => r.agent_id === a.id && !r.removed_at)
         .sort((x, y) => (x.type_key ? 1 : 0) - (y.type_key ? 1 : 0))
@@ -610,6 +623,151 @@ function settingsView(a) {
     models: MODELS,
     limits: { name_max: 24, rule_max: RULE_MAX, rules_per_kind: RULES_PER_KIND },
   };
+}
+
+// ---------- your own agents (Roster) ----------
+const AGENTS_MAX = 10;
+const NAME_MAX = 24;
+const KIND_MAX = 60;
+const INSTRUCTIONS_MAX = 4000;
+const DEFAULT_MODEL = 'claude-sonnet-5-5';
+// A few starters, matched quietly from the owner's words. The client never lists them.
+const MOCK_STARTERS = [
+  { key: 'social_posts', label: 'Social posts', words: ['social', 'post', 'posts', 'instagram', 'facebook', 'linkedin', 'caption'] },
+  { key: 'money_owed', label: 'Money owed', words: ['invoice', 'invoices', 'owed', 'unpaid', 'payment', 'payments'] },
+  { key: 'customer_replies', label: 'Customer replies', words: ['customer', 'customers', 'reply', 'replies'] },
+];
+const MOCK_STANDARD = 'Draft the work handed to you, for the owner to review.\nKeep it short and plain. Mark anything you are not sure of with [check].\nDraft only. Nothing is sent to anyone.\n\n(Mock: the real standard instructions come from the server.)';
+function canMakeAgent() {
+  if (!db?.owner) return false;
+  if (flags.makeAgent) return true;
+  return db.p1.modules.roster === 'unlocked' && db.company.template !== 'highsignal';
+}
+function mockSuggested(label, starter) {
+  const work = String(label).toLowerCase();
+  return [
+    `You draft ${work} for ${db.company.name}.`,
+    '',
+    starter ? `Use what the owner wrote before about ${work} as the guide for voice and length.` : 'Ask yourself what the owner would want to read first, and put that first.',
+    'Write in plain, short sentences. Mark anything you are not sure of with [check].',
+    'Draft only. Nothing is sent or posted.',
+    '',
+    '(Mock: the real suggested text comes from the server.)',
+  ].join('\n');
+}
+function mockOpenKinds() {
+  return Object.values(db.p1.types)
+    .filter((t) => !t.specialist && t.key !== 'general' && t.key !== 'applicant_review')
+    .map((t) => ({ type_key: t.key, type_label: t.label }));
+}
+// { type_key } or { kind } to the kind of work it would own, or [status, code, message].
+function mockResolveKind({ type_key, kind }) {
+  let key;
+  let label;
+  let starter = null;
+  if (type_key) {
+    const t = db.p1.types[type_key];
+    if (!t || type_key === 'general') return [400, 'bad_request', 'Pick one of the kinds of work on the list.'];
+    key = t.key;
+    label = t.label;
+    starter = MOCK_STARTERS.find((x) => x.key === key)?.key || null;
+  } else {
+    const words = typeof kind === 'string' ? kind.replace(/\s+/g, ' ').trim() : '';
+    if (!words) return [400, 'bad_request', 'Say what work it owns.'];
+    if (words.length > KIND_MAX) return [400, 'bad_request', `Say it in at most ${KIND_MAX} characters.`];
+    const lower = words.toLowerCase();
+    const same = Object.values(db.p1.types).find((t) => t.label.toLowerCase() === lower);
+    const tokens = lower.split(/[^a-z0-9]+/).filter(Boolean);
+    const match = MOCK_STARTERS.find((x) => x.words.some((w) => tokens.includes(w)));
+    if (same) {
+      key = same.key;
+      label = same.label;
+    } else if (/applica/.test(lower)) {
+      key = 'applicant_review';
+      label = typeLabel(key);
+    } else if (match) {
+      key = match.key;
+      label = match.label;
+      starter = match.key;
+    } else {
+      key = lower.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'own_work';
+      if (!/^[a-z]/.test(key)) key = `work_${key}`.slice(0, 40);
+      label = words[0].toUpperCase() + words.slice(1);
+    }
+    if (key === 'general') return [409, 'has_specialist', 'Drafter already takes general drafting. Pick a narrower kind of work.'];
+  }
+  const owner = db.p1.types[key]?.specialist ? agentById(db.p1.types[key].specialist) : null;
+  if (owner) return [409, 'has_specialist', `${owner.name} already owns ${label.toLowerCase()}. Open its settings to change how it works.`];
+  return { key, label, starter };
+}
+function mockInstructionsView(a) {
+  const max = INSTRUCTIONS_MAX;
+  if (a === db.chief) return { editable: false, custom: false, text: '', version: 0, max };
+  const own = a.instructions?.custom ? a.instructions : null;
+  return {
+    editable: Boolean(a.custom) || db.company.template !== 'highsignal',
+    custom: Boolean(own),
+    text: own ? own.text : MOCK_STANDARD,
+    version: a.instructions?.version || 0,
+    max,
+  };
+}
+function mockFullText(a) {
+  const own = a.instructions?.custom ? a.instructions.text : null;
+  return own ? `${MOCK_PLAYBOOK.worker}\n\n## Your instructions for it\n\n${own}` : `${MOCK_PLAYBOOK.worker}\n\n${MOCK_STANDARD}`;
+}
+function checkInstructions(v) {
+  if (typeof v !== 'string' || !v.trim()) return 'Write its instructions.';
+  if (v.length > INSTRUCTIONS_MAX) return `Instructions can be at most ${INSTRUCTIONS_MAX} characters.`;
+  return null;
+}
+function checkNewName(name) {
+  if (!name) return 'Give it a name.';
+  if (name.length > NAME_MAX) return `A name can be at most ${NAME_MAX} characters.`;
+  if (/[\u0000-\u001F\u007F]/.test(name)) return 'That name has characters that are not allowed.';
+  if ([db.chief, ...db.agents].some((x) => x.name && x.name.toLowerCase() === name.toLowerCase())) return 'Another agent already has that name.';
+  return null;
+}
+function newAgentForm() {
+  const full = flags.makeAgent === 'full' || db.agents.length >= AGENTS_MAX;
+  return {
+    can_create: !full,
+    reason: full ? `This company has ${AGENTS_MAX} agents, the most it can have. Retire one before you make another.` : null,
+    kinds: mockOpenKinds(),
+    models: MODELS,
+    default_model: DEFAULT_MODEL,
+    limits: { name_max: NAME_MAX, instructions_max: INSTRUCTIONS_MAX, kind_max: KIND_MAX, agents_max: AGENTS_MAX, agents_now: full ? AGENTS_MAX : db.agents.length },
+  };
+}
+function refuseNewAgent(res) {
+  if (db.company.template === 'highsignal') return err(res, 403, 'highsignal', 'The High Signal sample keeps its own agents. Make your own in another company.');
+  return err(res, 403, 'locked', 'Roster is not open yet.');
+}
+// Answers [201, agent] or [status, code, message].
+function createAgent(body) {
+  const form = newAgentForm();
+  if (!form.can_create) return [409, 'too_many', form.reason];
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const badName = checkNewName(name);
+  if (badName) return [400, 'bad_request', badName];
+  const model = body.model || DEFAULT_MODEL;
+  if (!MODELS.some((x) => x.id === model)) return [400, 'bad_request', `Pick one of these models: ${MODELS.map((x) => x.label).join(', ')}.`];
+  const badText = checkInstructions(body.instructions);
+  if (badText) return [400, 'bad_request', badText];
+  const kind = mockResolveKind({ type_key: body.type_key, kind: body.kind });
+  if (Array.isArray(kind)) return kind;
+  if (!db.p1.types[kind.key]) db.p1.types[kind.key] = { key: kind.key, label: kind.label, specialist: null };
+  const a = {
+    id: `agent-${randomUUID().slice(0, 8)}`, name, status: 'idle', model, specialist: true, custom: true,
+    type: { key: kind.key, label: kind.label }, instructions: { custom: true, text: body.instructions, version: 1 },
+  };
+  db.agents.push(a);
+  db.p1.trust[a.id] = { [kind.key]: { rung: 'shadow', streak: 0, since_sample: 0 } };
+  db.p1.types[kind.key].specialist = a.id;
+  for (const t of db.tasks) if (t.type_key === kind.key && t.state === 'queued') t.agent_id = a.id;
+  log('agent.created', 'member', db.owner.name, { details: { name, type: kind.key, specialist: true, custom: true, starter: kind.starter, model } });
+  say(`${name} takes every ${kind.label.toLowerCase()} task from now on. It starts at Shadow, so every draft comes to you.`);
+  return [201, a];
 }
 
 // ---------- Phase 0 flow ----------
@@ -1442,6 +1600,7 @@ function agentsState() {
     id: a.id,
     name: a.name,
     specialist: a.specialist,
+    custom: Boolean(a.instructions?.custom), // has its own instructions, like the server
     type: a.type,
     status: a.status,
     rungs: Object.entries(db.p1.trust[a.id] || {}).map(([k, t]) => ({ type_key: k, type_label: typeLabel(k), rung: t.rung, streak: t.streak })),
@@ -1480,6 +1639,7 @@ function phase1State() {
     day_question_open: p.dayQuestionOpen,
     load_map: modules.load_map === 'unlocked' ? loadMapState() : null,
     agents: agentsState(),
+    can_make_agent: canMakeAgent(),
     keyring: modules.keyring === 'unlocked' ? keyringState() : null,
     actions_blocked: p.actions.filter((x) => x.state === 'blocked').length,
   };
@@ -1998,6 +2158,7 @@ function resetFromQuery(q) {
     maxActive: q.get('max') || undefined,
     exportFail: q.get('exportfail') === '1',
     google: q.get('google') || undefined,
+    makeAgent: q.get('makeagent') || undefined,
   });
   emit('mock.reset', '*');
 }
@@ -2483,6 +2644,24 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { brief_id: handOff(item).id });
   }
   if (p === '/api/agents' && m === 'GET') return send(res, 200, { agents: agentsState() });
+  // Your own agents (Roster). Before the /api/agents/:id routes, which would take "new".
+  if (p === '/api/agents/new' && m === 'GET') {
+    if (!canMakeAgent()) return refuseNewAgent(res);
+    return send(res, 200, newAgentForm());
+  }
+  if (p === '/api/agents/new/prefill' && m === 'GET') {
+    if (!canMakeAgent()) return refuseNewAgent(res);
+    const typeKey = url.searchParams.get('type_key');
+    const kind = mockResolveKind(typeKey ? { type_key: typeKey } : { kind: url.searchParams.get('kind') || '' });
+    if (Array.isArray(kind)) return err(res, kind[0], kind[1], kind[2]);
+    return send(res, 200, { type_key: kind.key, type_label: kind.label, starter: kind.starter, instructions: mockSuggested(kind.label, kind.starter) });
+  }
+  if (p === '/api/agents' && m === 'POST') {
+    if (!canMakeAgent()) return refuseNewAgent(res);
+    const [status, out, message] = createAgent(body);
+    if (status !== 201) return err(res, status, out, message);
+    return send(res, 201, settingsView(out));
+  }
 
   // Agent settings (Phase 1.6). Every write answers with the fresh view.
   if ((mm = /^\/api\/agents\/([^/]+)(\/.*)?$/.exec(p))) {
@@ -2492,9 +2671,16 @@ const server = http.createServer(async (req, res) => {
     if (!rest && m === 'GET') return send(res, 200, settingsView(a));
     if (!rest && m === 'PATCH') {
       const keys = Object.keys(body);
-      const badKey = keys.find((k) => k !== 'name' && k !== 'model');
+      const badKey = keys.find((k) => k !== 'name' && k !== 'model' && k !== 'instructions');
       if (badKey) return err(res, 400, 'bad_request', `${badKey} cannot be changed here.`);
-      if (!keys.length) return err(res, 400, 'bad_request', 'Send a name or a model.');
+      if (!keys.length) return err(res, 400, 'bad_request', 'Send a name, a model or instructions.');
+      if (body.instructions !== undefined) {
+        if (!mockInstructionsView(a).editable) return err(res, 403, 'not_editable', "This agent's instructions cannot be changed.");
+        if (body.instructions !== null) {
+          const badText = checkInstructions(body.instructions);
+          if (badText) return err(res, 400, 'bad_request', badText);
+        }
+      }
       if (body.name !== undefined) {
         const name = typeof body.name === 'string' ? body.name.trim() : '';
         if (!name) return err(res, 400, 'bad_request', 'Give it a name.');
@@ -2514,6 +2700,14 @@ const server = http.createServer(async (req, res) => {
         if (body.model !== a.model) {
           log('agent.updated', 'member', db.owner.name, { details: { agent_id: a.id, fields: ['model'], model: { from: a.model, to: body.model } } });
           a.model = body.model;
+        }
+      }
+      if (body.instructions !== undefined) {
+        const was = a.instructions || { custom: false, text: '', version: 0 };
+        const next = body.instructions === null ? { custom: false, text: '' } : { custom: true, text: body.instructions };
+        if (next.custom !== was.custom || next.text !== was.text) {
+          a.instructions = { ...next, version: (was.version || 0) + 1 };
+          log('agent.instructions_changed', 'member', db.owner.name, { details: { agent_id: a.id, custom: next.custom, version: a.instructions.version } });
         }
       }
       return send(res, 200, settingsView(a));

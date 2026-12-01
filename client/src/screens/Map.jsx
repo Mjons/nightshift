@@ -25,6 +25,9 @@ export default function MapView({
   onOfferDone,
   openAgentId,
   onOpenAgent,
+  canMakeAgent = false,
+  newAgentOpen = false,
+  onNewAgent,
 }) {
   const { stage, chief, me, tasks } = state;
   const chiefName = chief?.name || '';
@@ -183,10 +186,18 @@ export default function MapView({
         </div>
       </div>
 
-      {(offer || agents.length > 0) && (
+      {(offer || agents.length > 0 || canMakeAgent) && (
         <div className="map-lower">
           {offer && <OfferCard key={offer.id} offer={offer} chiefName={chiefName} chiefRef={chiefRef} onDone={onOfferDone} />}
-          <Agents agents={agents} chiefName={chiefName} openId={openAgentId} onOpen={onOpenAgent} />
+          <Agents
+            agents={agents}
+            chiefName={chiefName}
+            openId={openAgentId}
+            onOpen={onOpenAgent}
+            canMakeAgent={canMakeAgent}
+            newOpen={newAgentOpen}
+            onNewAgent={onNewAgent}
+          />
         </div>
       )}
       </div>

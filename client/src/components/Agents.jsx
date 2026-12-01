@@ -74,8 +74,11 @@ function AgentRow({ agent, open, onOpen }) {
   );
 }
 
-export default function Agents({ agents, chiefName, openId, onOpen }) {
-  if (!agents.length) return null;
+// "New agent" shows under the list only when the server says the owner may make one (Roster open,
+// not the High Signal sample).
+export default function Agents({ agents, chiefName, openId, onOpen, canMakeAgent = false, newOpen = false, onNewAgent }) {
+  const canMake = Boolean(canMakeAgent && onNewAgent);
+  if (!agents.length && !canMake) return null;
   return (
     <section className="agents" aria-label="Agents">
       <div className="agents-stem" aria-hidden="true" />
@@ -86,6 +89,16 @@ export default function Agents({ agents, chiefName, openId, onOpen }) {
             <AgentRow key={a.id} agent={a} open={openId === a.id} onOpen={onOpen ? () => onOpen(a.id) : undefined} />
           ))}
         </ul>
+        {canMake && (
+          <button
+            type="button"
+            className={`btn-link mono agents-new ${newOpen ? 'is-on' : ''}`}
+            aria-expanded={Boolean(newOpen)}
+            onClick={onNewAgent}
+          >
+            New agent
+          </button>
+        )}
       </div>
     </section>
   );
