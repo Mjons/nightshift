@@ -2,6 +2,9 @@
 
 What changed, newest first. Why each choice was made is in `DECISIONS.md` (numbers in brackets).
 
+## Chief opens the Load Map when you ask for work (2026-12-01)
+- Ask Chief for new work while the Load Map is locked, and Chief opens it in the same reply instead of telling you to ask for it by name. [84]
+
 ## No limit on agents (2026-12-01)
 - A company can have as many agents as you make. The 10-agent limit and `roster.max_agents` are gone. Spend is still held by the daily caps. [83]
 

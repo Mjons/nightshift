@@ -61,7 +61,7 @@ The screen. The middle shows You, Chief and the agents, with the message box to 
 
 Briefs. A brief has five fields. Chief drafts it, the owner reads it, edits any field, then presses Confirm brief. Only then does work start. ${work}
 
-Starting new work. A chat message never starts a brief, and Chief cannot make one from chat. The first brief comes from the answer to Chief's first question. After that, every new brief starts from a Load Map item handed off: type the work in Add something and press Add, the item lands under Not sorted, press Move to Hand off on it, then press Hand off. Chief then drafts the brief, and the brief card with Confirm brief fills the middle of the screen. Answers to the daily question add items to the Load Map; they do not start a brief by themselves. If the Load Map is still locked, the owner can ask for it by name in this chat and it opens straight away.
+Starting new work. A chat message never starts a brief, and Chief cannot make one from chat. The first brief comes from the answer to Chief's first question. After that, every new brief starts from a Load Map item handed off: type the work in Add something and press Add, the item lands under Not sorted, press Move to Hand off on it, then press Hand off. Chief then drafts the brief, and the brief card with Confirm brief fills the middle of the screen. Answers to the daily question add items to the Load Map; they do not start a brief by themselves. If the Load Map is still locked, asking Chief for new work opens it straight away.
 
 Needs You. Each item is a draft to review, a spend cap, a run that failed, or an action waiting for approval. Open a draft, read it, then press Approve page, Edit, or Send back with a note. A failed run has Try again or Dismiss. A spend cap item has Raise today's cap or Wait.
 
@@ -69,7 +69,7 @@ Where drafts go. A draft waiting for review is in Needs You. Once reviewed it mo
 
 The daily question. Each morning Chief asks what the owner did yesterday that they should not have. The answer goes onto the Load Map once it is open.
 
-Modules. They appear one at a time, at most one offer a day, from day ${firstOfferDay}. A locked module shows as a dim outline. The owner can ask for any module by name in this chat and it opens straight away. What earns each one:
+Modules. They appear one at a time, at most one offer a day, from day ${firstOfferDay}. A locked module shows as a dim outline. The owner can ask for any module by name in this chat and it opens straight away. Asking for new work to be done or handed off opens the Load Map the same way. What earns each one:
 ${unlocks.map((u) => `- ${earnsLine(u)}`).join('\n')}
 
 Load Map: everything still on the owner, each item marked keep or hand off. Hand an item off and a worker (the Drafter, or the specialist for that kind of work) writes a first draft.
