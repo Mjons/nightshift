@@ -69,7 +69,7 @@ Where drafts go. A draft waiting for review is in Needs You. Once reviewed it mo
 
 The daily question. Each morning Chief asks what the owner did yesterday that they should not have. The answer goes onto the Load Map once it is open.
 
-Modules. They appear one at a time, at most one offer a day, from day ${firstOfferDay}. A locked module shows as a dim outline. The owner can ask for any module by name in this chat and it opens straight away. What earns each one:
+Modules. They appear one at a time, at most one offer a day, from day ${firstOfferDay}. A locked module shows as a dim outline. The owner can ask for any module by name in this chat and it opens straight away. Asking for new work to be done or handed off opens the Load Map the same way. What earns each one:
 ${unlocks.map((u) => `- ${earnsLine(u)}`).join('\n')}
 
 Load Map: everything still on the owner, each item marked keep or hand off. Hand an item off and a worker (the Drafter, or the specialist for that kind of work) writes a first draft.

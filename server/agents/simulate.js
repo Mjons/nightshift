@@ -179,6 +179,9 @@ export function simulatedUnlock(text) {
   if (/\b(gmail|google|drive)\b/.test(t)) return 'google';
   // "Where are my drafts?", "show me all my drafts", "the drafts list": asking for the Drafts list.
   if (/\bwhere\b.*\bdrafts?\b|\b(all|my|old|older|past|every)\s+(of\s+)?(my\s+)?drafts\b|\bdrafts\s+list\b/.test(t)) return 'drafts';
+  // "Can you set up a scheduler?", "could you draft the session emails", "hand this off": asking for new
+  // work, which starts on the Load Map. Opening a module that is already open changes nothing.
+  if (/\b(can|could|would|will) you (please )?(set up|draft|write|prepare|schedule|handle|make|build|do)\b|\bset up an? \w+|\bhand (this|it|that) off\b/.test(t)) return 'load_map';
   return null;
 }
 

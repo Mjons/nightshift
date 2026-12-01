@@ -307,6 +307,28 @@ test('simulated chief_chat sets unlock_request from plain words, else null', asy
   assert.equal(plain.r.structured.unlock_request, null);
 });
 
+test('asking for new work opens the Load Map: simulated words and Chief\'s chat prompt', async () => {
+  const work = [
+    'Can you set up a scheduler for my sessions?', 'could you draft the session emails', 'Would you please prepare the weekly plan',
+    'I need to set up a booking flow', 'hand this off',
+  ];
+  for (const t of work) assert.equal(simulatedUnlock(t), 'load_map', t);
+  // Earlier rules still win, and plain talk opens nothing.
+  for (const [t, want] of [['Can you make an agent for invoices?', 'roster'], ['Can you put this in my Gmail?', 'google'],
+    ['Where are my drafts?', 'drafts'], ['Approve the draft', null], ['The draft looks good.', null], ['How is it going?', null]]) {
+    assert.equal(simulatedUnlock(t), want, t);
+  }
+  const { r } = await run(chat('Can you set up a scheduler for my sessions?'));
+  assert.equal(r.structured.unlock_request, 'load_map');
+
+  const sys = buildPrompts({ purpose: 'chief_chat', input: { template: 'blank', text: 'hi', context: {} } }).systemPrompt;
+  assert.match(sys, /If the Load Map is locked, open it for them: set "unlock_request" to "load_map"/);
+  assert.match(sys, /Never tell them to ask for it again/);
+  assert.match(sys, /While the Load Map is locked, asking for new work to be done, drafted, set up or handed off/);
+  assert.doesNotMatch(sys, /next step is to ask for it by name/);
+  assert.match(sys, /Asking for new work to be done or handed off opens the Load Map the same way/);
+});
+
 test('executeJob in-process: actions only from the handler, never from the answer text', async () => {
   const sent = [];
   const r = await executeJob(review('silent'), (m) => sent.push(m));

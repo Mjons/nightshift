@@ -518,3 +518,11 @@ Michael said to go ahead. Questions 3 to 10 in section 10 of `docs/design-growin
 - **What:** the 10-worker limit from #80 is gone. `roster.max_agents` left config, create no longer answers 409 `too_many_agents`, and Chief's guide no longer names a limit. The New agent form keeps `can_create` (always true now) and `reason` (always null) so the client is unchanged; `limits` lost `agents_max` and `agents_now`.
 - **What still holds:** one agent per kind of work, names unique, instructions at most 4000 characters. Spend is still held by the daily caps per agent and per company, whatever the number of agents.
 - **To undo:** put back `maxAgents` and `countWorkers` in `server/flow/roster.js` and the check in `createCustomAgent`.
+
+## Chief opens the Load Map when you ask for work (2026-12-01)
+
+### 84. Asking for new work is asking for the Load Map
+- **Why:** asked for a scheduler with the Load Map locked, Chief told Michael to ask for the Load Map by name, then add the work. One message too many; Michael chose the least friction.
+- **What:** while the Load Map is locked, asking Chief in chat for new work to be done, drafted, set up or handed off counts as asking for the Load Map (Principle 7). Chief sets `unlock_request` to `load_map`, the engine opens it as for any request (logged as `module.requested`, via chat), and the reply says it is open. The guide says so too. Test mode matches phrases like "can you set up", "could you draft" and "hand this off".
+- **What does not change:** Chief still cannot start a brief from chat, still says plainly what Nightshift cannot do, and opening a module that is already open changes nothing. Chief does not add the item to the map; the owner still adds and hands it off.
+- **To undo:** put back the "ask for it by name" line in `server/chief/prompts.js` and remove the new unlock line there, the guide sentence and the test mode pattern.
