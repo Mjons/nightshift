@@ -269,7 +269,13 @@ function Instructions({ agent, busy, onSave, onReset }) {
     setText(ins.text || '');
     setConfirm(false);
     setEditing(true);
-    requestAnimationFrame(() => boxRef.current?.focus());
+    // The caret goes to the end, where an addition usually goes.
+    requestAnimationFrame(() => {
+      const box = boxRef.current;
+      if (!box) return;
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    });
   }
   async function save(e) {
     e.preventDefault();
